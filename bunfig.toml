@@ -1,0 +1,3 @@
+[install]
+# "bun run install" installs an APK over ADB and must stay an explicit command.
+ignoreScripts = true

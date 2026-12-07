@@ -1,0 +1,151 @@
+{
+  "version": "2.0.0",
+  "options": {
+    "cwd": "${workspaceFolder}"
+  },
+  "tasks": [
+    {
+      "label": "USBCam: Umgebung einrichten",
+      "type": "process",
+      "command": "bun",
+      "args": [
+        "run",
+        "setup"
+      ],
+      "detail": "Prüft die Android-Toolchain und richtet bei Bedarf die lokalen Signaturschlüssel ein.",
+      "problemMatcher": []
+    },
+    {
+      "label": "USBCam: Debug-APK bauen",
+      "type": "process",
+      "command": "bun",
+      "args": [
+        "run",
+        "debug"
+      ],
+      "detail": "Erstellt die Debug-APK.",
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "USBCam: Release-APK bauen",
+      "type": "process",
+      "command": "bun",
+      "args": [
+        "run",
+        "build"
+      ],
+      "detail": "Erstellt die signierte Release-APK lokal.",
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "USBCam: Debug-APK installieren",
+      "type": "process",
+      "command": "bun",
+      "args": [
+        "run",
+        "install",
+        "debug"
+      ],
+      "detail": "Installiert die Debug-APK per ADB.",
+      "problemMatcher": []
+    },
+    {
+      "label": "USBCam: Release-APK installieren",
+      "type": "process",
+      "command": "bun",
+      "args": [
+        "run",
+        "install"
+      ],
+      "detail": "Installiert die Release-APK per ADB.",
+      "problemMatcher": []
+    },
+    {
+      "label": "USBCam: Geräte-Logs anzeigen",
+      "type": "process",
+      "command": "bun",
+      "args": [
+        "run",
+        "logs"
+      ],
+      "detail": "Zeigt USBCam-Logs über ADB bis zum Beenden des Tasks.",
+      "problemMatcher": []
+    },
+    {
+      "label": "USBCam: Android-Projekt prüfen",
+      "type": "process",
+      "command": "bun",
+      "args": [
+        "run",
+        "check"
+      ],
+      "detail": "Führt Unit-Tests, Android Lint und die Debug-Builds aus.",
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
+      "label": "USBCam: Android-Projekt mit Gerät prüfen",
+      "type": "process",
+      "command": "bun",
+      "args": [
+        "run",
+        "check",
+        "device"
+      ],
+      "detail": "Führt zusätzlich Instrumentierungstests auf dem verbundenen ADB-Gerät aus.",
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
+      "label": "USBCam: TypeScript prüfen",
+      "type": "process",
+      "command": "bun",
+      "args": [
+        "run",
+        "typecheck"
+      ],
+      "detail": "Prüft die Bun-Skripte im .dev-Ordner.",
+      "group": "test",
+      "problemMatcher": "$tsc"
+    },
+    {
+      "label": "USBCam: Release lokal prüfen",
+      "type": "process",
+      "command": "bun",
+      "args": [
+        "run",
+        "release",
+        "verify"
+      ],
+      "detail": "Baut und verifiziert die APK der eingetragenen Version lokal.",
+      "problemMatcher": []
+    },
+    {
+      "label": "USBCam: GitHub-Release veröffentlichen (Commit und Push)",
+      "type": "process",
+      "command": "bun",
+      "args": [
+        "run",
+        "release"
+      ],
+      "detail": "Erhöht die Patchversion, commitet und pusht Projektänderungen und veröffentlicht den GitHub-Release.",
+      "problemMatcher": []
+    },
+    {
+      "label": "USBCam: Build-Ausgaben bereinigen",
+      "type": "process",
+      "command": "bun",
+      "args": [
+        "run",
+        "clean"
+      ],
+      "detail": "Entfernt Build-Ausgaben und Projekt-Caches. Die lokalen Signaturschlüssel bleiben erhalten.",
+      "problemMatcher": []
+    }
+  ]
+}

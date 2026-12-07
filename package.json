@@ -9,6 +9,10 @@
     "install": "bun .dev/android.ts install",
     "logs": "bun .dev/android.ts logs",
     "clean": "bun .dev/android.ts clean",
-    "check": "bun .dev/android.ts check"
+    "check": "bun .dev/android.ts check",
+    "typecheck": "bun --check"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.5"
   }
 }

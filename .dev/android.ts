@@ -8,13 +8,14 @@ const root = resolve(import.meta.dir, "..");
 process.chdir(root);
 const windows = process.platform === "win32";
 const user = process.env.USERPROFILE ?? process.env.HOME ?? "";
-const sdk = [
+const detectedSdk = [
   process.env.ANDROID_HOME,
   process.env.ANDROID_SDK_ROOT,
   windows ? join(process.env.LOCALAPPDATA ?? "", "Android", "Sdk") : join(user, "Android", "Sdk"),
   join(user, "Library", "Android", "sdk"),
 ].find(path => path && existsSync(join(path, "platform-tools")));
-if (!sdk) throw Error("Android SDK fehlt. ANDROID_HOME auf den SDK-Ordner setzen.");
+if (!detectedSdk) throw Error("Android SDK fehlt. ANDROID_HOME auf den SDK-Ordner setzen.");
+const sdk = detectedSdk;
 
 const executable = (name: string) => windows ? name + ".exe" : name;
 const javaOnPath = Bun.which(executable("javac"));

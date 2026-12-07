@@ -2,6 +2,9 @@
 .gradle/
 .kotlin/
 .idea/
+/.vscode/*
+!/.vscode/tasks.json
+node_modules/
 .cxx/
 .externalNativeBuild/
 *.iml
