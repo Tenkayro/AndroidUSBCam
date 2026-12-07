@@ -130,7 +130,7 @@ function build(variant: "release" | "debug", preserveSigningKey = false,
 switch (Bun.argv[2]) {
   case "release": {
     try {
-      if (Bun.argv[3] && Bun.argv[3] !== "verify") throw Error("Verwendung: bun run release erhöht die Patchversion und pusht den Versionscommit. bun run release verify prüft die aktuelle Version lokal.");
+      if (Bun.argv[3] && Bun.argv[3] !== "verify") throw Error("Verwendung: bun run release erhöht die Patchversion und commitet und pusht die Projektänderungen. bun run release verify prüft die aktuelle Version lokal.");
       release({
         root, buildTools, executable, env, keystore, properties,
         java: join(javaHome, "bin", executable("java")),

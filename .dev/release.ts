@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import version from "../version.json";
 
@@ -72,14 +72,7 @@ function githubPreflight(env: NodeJS.ProcessEnv, tag: string) {
   const git = Bun.which("git");
   if (!git) throw Error("Git wurde im PATH nicht gefunden.");
   const commit = checked([git, "rev-parse", "--verify", "HEAD"], env, "Für einen Release muss das Projekt in Git vorliegen.");
-  const ignoredFiles = checked([git, "ls-files", "--cached", "--ignored", "--exclude-standard"],
-    env, "Git-Ignore-Regeln konnten nicht geprüft werden.");
-  if (ignoredFiles) {
-    throw Error("Git verfolgt Dateien, die laut Ignore-Regeln lokal bleiben sollen. Prüfe git ls-files -ci --exclude-standard.");
-  }
-  if (checked([git, "status", "--porcelain"], env, "Git-Arbeitsstand konnte nicht geprüft werden.")) {
-    throw Error("Vor der Veröffentlichung alle Änderungen committen und nach " + repo + " pushen.");
-  }
+  checkReleaseFiles(git, env);
   const branch = checked([git, "symbolic-ref", "--short", "HEAD"], env, "Wechsle vor dem Release auf einen Git-Branch.");
   const branchRef = "refs/heads/" + branch;
   const pushUrl = checked([git, "remote", "get-url", "--push", "origin"], env, "Git-Remote origin fehlt.");
@@ -89,8 +82,10 @@ function githubPreflight(env: NodeJS.ProcessEnv, tag: string) {
   }
   const remoteCommit = checked([git, "ls-remote", "--exit-code", pushUrl, branchRef], env,
     "Der Branch " + branch + " muss auf GitHub vorhanden sein.");
-  if (remoteCommit !== commit + "\t" + branchRef) {
-    throw Error("Lokaler Branch und GitHub-Branch unterscheiden sich. Synchronisiere zuerst " + branch + ".");
+  const remoteHead = remoteCommit.split("\t")[0];
+  if (remoteHead !== commit &&
+      spawn([git, "merge-base", "--is-ancestor", remoteHead, commit], env).exitCode !== 0) {
+    throw Error("Der lokale Branch enthält nicht den aktuellen GitHub-Stand. Synchronisiere zuerst " + branch + ".");
   }
 
   const ref = spawn([gh, "api", "--hostname", "github.com", "repos/" + repo + "/git/ref/tags/" + tag], env);
@@ -99,6 +94,20 @@ function githubPreflight(env: NodeJS.ProcessEnv, tag: string) {
     throw Error("Das Git-Tag konnte nicht zuverlässig geprüft werden. " + ref.stderr.toString().trim());
   }
   return { gh, repo, git, commit, branchRef, pushUrl };
+}
+
+function checkReleaseFiles(git: string, env: NodeJS.ProcessEnv) {
+  const ignoredFiles = checked([git, "ls-files", "--cached", "--ignored", "--exclude-standard"],
+    env, "Git-Ignore-Regeln konnten nicht geprüft werden.");
+  if (ignoredFiles) {
+    throw Error("Git verfolgt Dateien, die laut Ignore-Regeln lokal bleiben sollen. Prüfe git ls-files -ci --exclude-standard.");
+  }
+  const credentials = checked([git, "ls-files", "--cached", "--others", "--exclude-standard", "--",
+    ".dev/signing", ".env", ".env.*", "*/.env", "*/.env.*",
+    "*.p12", "*.pfx", "*.pkcs12", "*.pk8", "*.jks", "*.keystore", "*.pem", "*.key",
+    "release.properties", "signing.properties", "keystore.properties", "key.properties"],
+    env, "Lokale Zugangsdaten konnten nicht geprüft werden.");
+  if (credentials) throw Error("Der Release enthält lokale Zugangsdaten oder Schlüsseldateien.");
 }
 
 function verifyApk(tools: ReleaseTools, apk: string, expectedVersion: ReleaseVersion) {
@@ -145,28 +154,59 @@ export function release(tools: ReleaseTools, verifyOnly: boolean) {
   const stagedApk = join(tools.root, ".dev", "build", ".release-" + process.pid + ".apk");
   let releaseCommit: string | undefined;
   let wroteVersion = false;
+  const indexDir = join(tools.root, ".dev", "cache");
+  const indexFile = join(indexDir, "release-index-" + process.pid);
+  const snapshotEnv = { ...env, GIT_INDEX_FILE: indexFile };
+  let originalTree: string | undefined;
+  let releaseTree: string | undefined;
+  let stagedRelease = false;
   try {
     if (publish) {
       if (readFileSync(versionFile, "utf8") !== original) throw Error("version.json wurde während der Vorprüfung geändert.");
       writeFileSync(versionFile, bumped);
       wroteVersion = true;
       console.log("Release " + tag + " mit versionCode " + expectedVersion.versionCode);
+      mkdirSync(indexDir, { recursive: true });
+      originalTree = checked([publish.git, "write-tree"], env, "Der Git-Index konnte nicht gelesen werden.");
+      checked([publish.git, "read-tree", originalTree], snapshotEnv, "Temporärer Git-Index konnte nicht vorbereitet werden.");
+      releaseTree = snapshotRelease(publish.git, snapshotEnv);
     }
     tools.build(stagedApk);
     verifyApk(tools, stagedApk, expectedVersion);
     const hash = createHash("sha256").update(readFileSync(stagedApk)).digest("hex");
 
-    if (publish) releaseCommit = pushVersion(publish, env, versionFile, bumped, tag);
+    if (publish && originalTree && releaseTree) {
+      const { git, commit, branchRef, pushUrl } = publish;
+      if (checked([git, "symbolic-ref", "HEAD"], env, "Git-Branch konnte nicht geprüft werden.") !== branchRef ||
+          checked([git, "rev-parse", "HEAD"], env, "Git-Commit konnte nicht geprüft werden.") !== commit ||
+          checked([git, "write-tree"], env, "Git-Index konnte nicht geprüft werden.") !== originalTree ||
+          snapshotRelease(git, snapshotEnv) !== releaseTree) {
+        throw Error("Der Git-Arbeitsstand hat sich während des Builds geändert.");
+      }
+      checked([git, "read-tree", releaseTree], env, "Release-Änderungen konnten nicht in den Git-Index übernommen werden.");
+      stagedRelease = true;
+      checked([git, "commit", "-m", "Release " + tag], env, "Die Release-Änderungen konnten nicht committed werden.");
+      releaseCommit = checked([git, "rev-parse", "HEAD"], env, "Release-Commit konnte nicht gelesen werden.");
+      if (checked([git, "rev-parse", releaseCommit + "^{tree}"], env, "Release-Commit konnte nicht geprüft werden.") !== releaseTree) {
+        throw Error("Der Git-Commit weicht vom geprüften APK-Arbeitsstand ab.");
+      }
+      checked([git, "push", pushUrl, releaseCommit + ":" + branchRef], env,
+        "Der Release-Commit ist lokal gespeichert. Der Push nach GitHub ist fehlgeschlagen.");
+    }
     renameSync(stagedApk, apk);
     writeFileSync(checksum, hash + "  " + version.asset + "\n");
     console.log(apk);
     console.log("APK und Signatur geprüft. SHA-256: " + hash);
   } finally {
     rmSync(stagedApk, { force: true });
+    rmSync(indexFile, { force: true });
     if (publish && wroteVersion && !releaseCommit &&
-        spawn([publish.git, "rev-parse", "HEAD"], env).stdout.toString().trim() === publish.commit &&
-        existsSync(versionFile) && readFileSync(versionFile, "utf8") === bumped) {
-      writeFileSync(versionFile, original);
+        spawn([publish.git, "rev-parse", "HEAD"], env).stdout.toString().trim() === publish.commit) {
+      if (existsSync(versionFile) && readFileSync(versionFile, "utf8") === bumped) writeFileSync(versionFile, original);
+      if (stagedRelease && originalTree &&
+          spawn([publish.git, "write-tree"], env).stdout.toString().trim() === releaseTree) {
+        checked([publish.git, "read-tree", originalTree], env, "Der ursprüngliche Git-Index konnte nicht wiederhergestellt werden.");
+      }
     }
   }
 
@@ -185,19 +225,9 @@ export function release(tools: ReleaseTools, verifyOnly: boolean) {
     "Release wurde veröffentlicht, der Link konnte nicht gelesen werden."));
 }
 
-function pushVersion(publish: ReturnType<typeof githubPreflight>, env: NodeJS.ProcessEnv,
-  versionFile: string, bumped: string, tag: string) {
-  const { git, commit, branchRef, pushUrl } = publish;
-  if (checked([git, "symbolic-ref", "HEAD"], env, "Git-Branch konnte nicht geprüft werden.") !== branchRef ||
-      checked([git, "rev-parse", "HEAD"], env, "Git-Commit konnte nicht geprüft werden.") !== commit ||
-      checked([git, "status", "--porcelain"], env, "Git-Arbeitsstand konnte nicht geprüft werden.") !== "M version.json" ||
-      readFileSync(versionFile, "utf8") !== bumped) {
-    throw Error("Der Git-Arbeitsstand hat sich während des Builds geändert.");
-  }
-  checked([git, "commit", "--only", "-m", "Release " + tag, "--", "version.json"], env,
-    "Die neue Version konnte nicht committed werden.");
-  const releaseCommit = checked([git, "rev-parse", "HEAD"], env, "Release-Commit konnte nicht gelesen werden.");
-  checked([git, "push", pushUrl, releaseCommit + ":" + branchRef], env,
-    "Der Versionscommit ist lokal gespeichert. Der Push nach GitHub ist fehlgeschlagen.");
-  return releaseCommit;
+function snapshotRelease(git: string, env: NodeJS.ProcessEnv) {
+  checkReleaseFiles(git, env);
+  checked([git, "add", "--all"], env, "Projektänderungen konnten nicht für den Release vorgemerkt werden.");
+  checkReleaseFiles(git, env);
+  return checked([git, "write-tree"], env, "Release-Arbeitsstand konnte nicht festgehalten werden.");
 }
