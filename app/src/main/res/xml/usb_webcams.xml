@@ -1,0 +1,7 @@
+<resources>
+    <usb-device class="14" />
+    <usb-device class="14" subclass="1" protocol="0" />
+    <usb-device class="14" subclass="1" protocol="1" />
+    <usb-device class="14" subclass="2" protocol="0" />
+    <usb-device class="14" subclass="2" protocol="1" />
+</resources>

@@ -1,0 +1,104 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.plugin.compose'
+}
+
+abstract class GenerateAppLocales extends DefaultTask {
+    @Input abstract ListProperty<String> getTags()
+    @OutputDirectory abstract DirectoryProperty getOutputDirectory()
+
+    @TaskAction void writeConfig() {
+        def config = outputDirectory.file('xml/app_locales.xml').get().asFile
+        config.parentFile.mkdirs()
+        config.text = '<locale-config xmlns:android="http://schemas.android.com/apk/res/android">\n' +
+            tags.get().collect { "    <locale android:name=\"$it\" />" }.join('\n') + '\n</locale-config>\n'
+    }
+}
+
+def version = new groovy.json.JsonSlurper().parse(rootProject.file('version.json'))
+def locales = ['en'] + file('src/main/res').listFiles().findAll { dir ->
+    new File(dir, 'strings.xml').isFile() &&
+        (dir.name ==~ /values-[a-z]{2,3}(-r[A-Z]{2})?/ || dir.name ==~ /values-b\+[A-Za-z0-9+]+/)
+}.collect { dir ->
+    def qualifier = dir.name.substring('values-'.length())
+    qualifier.startsWith('b+') ? qualifier.substring(2).replace('+', '-') : qualifier.replace('-r', '-')
+}
+def localSigning = new Properties()
+def signingFile = rootProject.file('.dev/signing/release.properties')
+if (signingFile.exists()) signingFile.withInputStream { localSigning.load(it) }
+
+android {
+    namespace version.applicationId
+    compileSdk 37
+    buildToolsVersion '37.0.0'
+    defaultConfig {
+        applicationId version.applicationId
+        minSdk 29
+        targetSdk 37
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        manifestPlaceholders = [appLabel: '@string/app_name']
+        versionCode version.versionCode
+        versionName version.versionName
+        buildConfigField 'String', 'RELEASE_REPOSITORY', groovy.json.JsonOutput.toJson(version.repository)
+        buildConfigField 'String', 'RELEASE_ASSET', groovy.json.JsonOutput.toJson(version.asset)
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
+    }
+    signingConfigs {
+        if (signingFile.exists()) {
+            release {
+                storeFile rootProject.file('.dev/signing/release.p12')
+                storePassword localSigning.getProperty('password')
+                keyAlias 'usbcam'
+                keyPassword localSigning.getProperty('password')
+            }
+        }
+        debug {
+            storeFile rootProject.file('.dev/signing/debug.keystore')
+        }
+    }
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
+    buildTypes {
+        debug {
+            applicationIdSuffix ".debug"
+            manifestPlaceholders = [appLabel: '@string/app_name_debug']
+            vcsInfo.include = false
+        }
+        release {
+            if (signingFile.exists()) signingConfig signingConfigs.release
+            vcsInfo.include = false
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+        }
+    }
+    buildFeatures {
+        compose true
+        buildConfig true
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    def generate = tasks.register("generate${variant.name.capitalize()}AppLocales", GenerateAppLocales) {
+        tags.set(locales.unique().sort())
+        outputDirectory.set(layout.buildDirectory.dir("generated/appLocales/${variant.name}"))
+    }
+    variant.sources.res.addGeneratedSourceDirectory(generate, GenerateAppLocales::getOutputDirectory)
+}
+
+dependencies {
+    implementation project(':libuvc')
+    implementation 'androidx.activity:activity-compose:1.12.2'
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'androidx.core:core-splashscreen:1.2.0'
+    implementation 'org.commonmark:commonmark:0.27.1'
+    implementation 'androidx.compose.material3:material3:1.4.0'
+    testImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'androidx.test:runner:1.7.0'
+}

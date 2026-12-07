@@ -1,0 +1,23 @@
+USBCam – Tenkayro
+
+Basiert teilweise auf AndroidUSBCamera.
+Copyright © 2017–2023 Jiangdongguo
+Copyright © 2025–present Ernest Poletaev and contributors
+Apache License, Version 2.0. Siehe LICENSE.
+
+Die native Android-UVC-Implementierung verwendet Code aus UVCCamera
+(Copyright © 2014–2017 saki / serenegiant, Apache 2.0 und BSD entsprechend
+den Headern) und libuvc (Copyright © 2010–2012 Ken Tossell, BSD).
+Änderungen für USBCam betreffen den Kotlin/JNI-Zugang, die Modusaushandlung,
+das Streaming, die USB-Ressourcenverwaltung und die RGB-Konvertierung.
+
+libusb bleibt als eigene Shared Library (libusb100.so) erhalten.
+LGPL-2.1-or-later. Lizenztext und vollständiger verwendeter Bibliotheksquellcode
+liegen unter libuvc/src/main/jni/libusb.
+
+libjpeg-turbo 3.1.3: IJG License, Modified BSD License, zlib License.
+This software is based in part on the work of the Independent JPEG Group.
+Siehe libuvc/src/main/jni/libjpeg-turbo-3.1.3/LICENSE.md und README.ijg.
+
+AndroidX, Jetpack Compose, Kotlin und die übrigen Laufzeitbibliotheken
+enthalten ihre Hinweise in den jeweiligen Artefakten.

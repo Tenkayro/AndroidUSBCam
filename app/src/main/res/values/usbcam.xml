@@ -1,0 +1,14 @@
+<resources>
+    <color name="brand_background">#101112</color>
+    <style name="Theme.USBCam" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/brand_background</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+    <style name="Theme.USBCam.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/brand_background</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_usbcam</item>
+        <item name="postSplashScreenTheme">@style/Theme.USBCam</item>
+    </style>
+</resources>

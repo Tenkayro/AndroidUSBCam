@@ -1,0 +1,49 @@
+# Gradle, Android Studio and local SDK settings
+.gradle/
+.kotlin/
+.idea/
+.cxx/
+.externalNativeBuild/
+*.iml
+local.properties
+/build/
+/*/build/
+/captures/
+/libuvc/src/main/obj/
+.tags*
+.DS_Store
+Thumbs.db
+/*.log
+/logs/
+
+# Keep development scripts in Git and local development data outside it
+/.dev/*
+!/.dev/android.ts
+!/.dev/release.ts
+
+# APKs and checksums are GitHub Release assets
+*.apk
+*.aab
+*.apks
+*.idsig
+*.apk.sha256
+
+# Signing material and local credentials
+.env
+.env.*
+/signing/
+/keystore/
+release.properties
+signing.properties
+keystore.properties
+key.properties
+*.p12
+*.pfx
+*.pkcs12
+*.pk8
+*.jks
+*.keystore
+*.pem
+*.key
+id_rsa
+id_ed25519

@@ -1,0 +1,14 @@
+{
+  "name": "usbcam",
+  "private": true,
+  "scripts": {
+    "setup": "bun .dev/android.ts setup",
+    "build": "bun .dev/android.ts build",
+    "release": "bun .dev/android.ts release",
+    "debug": "bun .dev/android.ts debug",
+    "install": "bun .dev/android.ts install",
+    "logs": "bun .dev/android.ts logs",
+    "clean": "bun .dev/android.ts clean",
+    "check": "bun .dev/android.ts check"
+  }
+}
