@@ -26,7 +26,7 @@ internal data class StableVersion(val major: Int, val minor: Int, val patch: Int
     }
 }
 
-internal data class Release(val version: String, val size: Long, val notes: String, val download: URI,
+internal data class Release(val version: String, val size: Long, val download: URI,
     val sha256: String?)
 
 internal class InvalidUpdate : IOException()
@@ -80,8 +80,7 @@ internal object GitHubReleases {
             val rawDigest = if (item.isNull("digest")) "" else item.optString("digest")
             val sha256 = digestPattern.matchEntire(rawDigest)?.groupValues?.get(1)
             if (rawDigest.isNotEmpty() && sha256 == null) continue
-            val notes = if (json.isNull("body")) "" else json.optString("body")
-            return Release(tag.removePrefix("v"), size, notes, expected, sha256)
+            return Release(tag.removePrefix("v"), size, expected, sha256)
         }
         throw IOException("Stable release has no usable APK asset")
     }

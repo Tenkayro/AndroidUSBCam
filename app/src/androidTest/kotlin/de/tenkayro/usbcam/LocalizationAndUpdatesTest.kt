@@ -5,7 +5,6 @@ import android.os.LocaleList
 import androidx.test.platform.app.InstrumentationRegistry
 import de.tenkayro.usbcam.update.GitHubReleases
 import de.tenkayro.usbcam.update.UpdateFiles
-import de.tenkayro.usbcam.update.renderChangelog
 import java.io.File
 import java.io.IOException
 import java.net.URI
@@ -62,14 +61,7 @@ class LocalizationAndUpdatesTest {
         }
     }
 
-    @Test fun commonMarkFormatsNotesWithoutAllowingExecutableMarkup() {
-        val html = renderChangelog("## Release\n\n- **Fixed**\n\n<script>alert(1)</script>")
-        assertTrue(html.contains("<h2>Release</h2>"))
-        assertTrue(html.contains("<strong>Fixed</strong>"))
-        assertFalse(html.contains("<script>"))
-    }
-
-    private fun release(tag: String) = JSONObject().put("tag_name", tag).put("body", "## Changes")
+    private fun release(tag: String) = JSONObject().put("tag_name", tag)
         .put("assets", JSONArray().put(JSONObject()
             .put("name", BuildConfig.RELEASE_ASSET).put("state", "uploaded").put("size", 4096)
             .put("browser_download_url",

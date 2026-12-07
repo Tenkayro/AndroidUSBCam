@@ -136,9 +136,6 @@ export function release(tools: ReleaseTools, verifyOnly: boolean) {
   if (!existsSync(tools.keystore) || !existsSync(tools.properties)) {
     throw Error("Der lokale Release-Schlüssel fehlt. Stelle .dev/signing wieder her oder verwende bei der Ersteinrichtung bun run setup.");
   }
-  const notes = join(tools.root, "CHANGELOG.md");
-  if (!existsSync(notes) || !readFileSync(notes, "utf8").trim()) throw Error("CHANGELOG.md benötigt Release-Notizen.");
-
   const versionFile = join(tools.root, "version.json");
   const original = readFileSync(versionFile, "utf8");
   const publish = verifyOnly ? null : githubPreflight(env, tag);
@@ -176,8 +173,9 @@ export function release(tools: ReleaseTools, verifyOnly: boolean) {
   if (!publish || !releaseCommit) return;
   const { gh, repo } = publish;
   const remote = ["--repo", "github.com/" + repo];
-  const draft = checked([gh, "release", "create", tag, ...remote, "--draft", "--target", releaseCommit,
-    "--title", "USBCam " + expectedVersion.versionName, "--notes-file", notes],
+  const draft = checked([gh, "api", "--hostname", "github.com", "--method", "POST", "repos/" + repo + "/releases",
+    "-f", "tag_name=" + tag, "-f", "target_commitish=" + releaseCommit,
+    "-f", "name=USBCam " + expectedVersion.versionName, "-F", "draft=true", "--jq", ".html_url"],
     env, "Der GitHub-Release-Entwurf konnte nicht erstellt werden.");
   checked([gh, "release", "upload", tag, apk, checksum, ...remote], env,
     "Upload fehlgeschlagen. Der Release bleibt als Entwurf erhalten: " + draft);

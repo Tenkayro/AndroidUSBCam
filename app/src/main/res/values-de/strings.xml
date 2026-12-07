@@ -138,7 +138,6 @@
     <string name="updates_install_failed">Der Android-Paketinstaller konnte nicht geöffnet werden.</string>
     <string name="updates_later">Später</string>
     <string name="cancel">Abbrechen</string>
-    <string name="updates_changelog">Neuerungen</string>
     <string name="updates_debug_disabled">Updates sind im Release-Build verfügbar.</string>
     <string name="updates_discard">Download verwerfen</string>
 </resources>

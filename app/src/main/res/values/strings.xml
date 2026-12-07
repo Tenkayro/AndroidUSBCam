@@ -140,7 +140,6 @@
     <string name="cancel">Cancel</string>
     <string name="format_mjpeg" translatable="false">MJPEG</string>
     <string name="format_yuy2" translatable="false">YUY2</string>
-    <string name="updates_changelog">What’s new</string>
     <string name="updates_debug_disabled">Updates are available in the release build.</string>
     <string name="updates_discard">Discard download</string>
 </resources>
