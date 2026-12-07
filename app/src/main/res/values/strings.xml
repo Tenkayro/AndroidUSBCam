@@ -45,6 +45,8 @@
     <string name="monitor_audio">Live audio</string>
     <string name="playback_volume">Playback volume</string>
     <string name="mirror_image">Mirror image</string>
+    <string name="video_stabilization">Video stabilization</string>
+    <string name="stabilization_unavailable">Video stabilization was turned off because it could not run.</string>
     <string name="rotate_image">Rotate image</string>
     <string name="degrees">%1$d°</string>
     <string name="auto_bitrate">Automatic video bitrate</string>

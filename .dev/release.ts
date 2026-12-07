@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import version from "../version.json";
 
@@ -12,7 +12,7 @@ type ReleaseTools = {
   env: NodeJS.ProcessEnv;
   keystore: string;
   properties: string;
-  build: () => void;
+  build: (destination: string) => void;
 };
 
 function spawn(command: string[], env: NodeJS.ProcessEnv) {
@@ -28,15 +28,25 @@ function checked(command: string[], env: NodeJS.ProcessEnv, message: string): st
   return result.stdout.toString().trim();
 }
 
-function checkReleaseConfig() {
+type ReleaseVersion = Pick<typeof version, "versionName" | "versionCode">;
+
+function checkReleaseConfig(current: ReleaseVersion) {
   const stable = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
-  if (!stable.test(version.versionName) || !Number.isInteger(version.versionCode) ||
-      version.versionCode < 1 || version.versionCode > 2_100_000_000) {
+  if (!stable.test(current.versionName) ||
+      current.versionName.split(".").some(part => Number(part) > 2_147_483_647) ||
+      !Number.isInteger(current.versionCode) || current.versionCode < 1 || current.versionCode > 2_100_000_000) {
     throw Error("version.json benötigt eine stabile Version im Format X.Y.Z und einen gültigen Android-VersionCode.");
   }
 }
 
-function githubPreflight(env: NodeJS.ProcessEnv) {
+function nextPatchVersion(current: ReleaseVersion): ReleaseVersion {
+  const [major, minor, patch] = current.versionName.split(".").map(Number);
+  const next = { versionName: [major, minor, patch + 1].join("."), versionCode: current.versionCode + 1 };
+  checkReleaseConfig(next);
+  return next;
+}
+
+function githubPreflight(env: NodeJS.ProcessEnv, tag: string) {
   const gh = Bun.which("gh");
   if (!gh) throw Error("GitHub CLI (gh) wurde im PATH nicht gefunden.");
   if (spawn([gh, "auth", "status", "--hostname", "github.com"], env).exitCode !== 0) {
@@ -55,7 +65,6 @@ function githubPreflight(env: NodeJS.ProcessEnv) {
     throw Error("Das GitHub-Konto hat keine Schreibberechtigung auf " + repo + ".");
   }
 
-  const tag = "v" + version.versionName;
   const tags = checked([gh, "api", "--hostname", "github.com", "--paginate",
     "repos/" + repo + "/releases?per_page=100", "--jq", ".[].tag_name"], env, "GitHub-Releases konnten nicht geprüft werden.");
   if (tags.split(/\r?\n/).includes(tag)) throw Error("Für " + tag + " existiert bereits ein Release oder Entwurf.");
@@ -71,23 +80,33 @@ function githubPreflight(env: NodeJS.ProcessEnv) {
   if (checked([git, "status", "--porcelain"], env, "Git-Arbeitsstand konnte nicht geprüft werden.")) {
     throw Error("Vor der Veröffentlichung alle Änderungen committen und nach " + repo + " pushen.");
   }
-  checked([gh, "api", "--hostname", "github.com", "repos/" + repo + "/commits/" + commit, "--jq", ".sha"],
-    env, "Der lokale Commit ist auf GitHub nicht erreichbar. Pushe zuerst den aktuellen Stand.");
+  const branch = checked([git, "symbolic-ref", "--short", "HEAD"], env, "Wechsle vor dem Release auf einen Git-Branch.");
+  const branchRef = "refs/heads/" + branch;
+  const pushUrl = checked([git, "remote", "get-url", "--push", "origin"], env, "Git-Remote origin fehlt.");
+  const urls = ["https://github.com/" + repo, "git@github.com:" + repo, "ssh://git@github.com/" + repo];
+  if (!urls.some(url => url.toLowerCase() === pushUrl.replace(/\/+$/, "").replace(/\.git$/i, "").toLowerCase())) {
+    throw Error("Der Push-Remote origin muss auf " + repo + " zeigen.");
+  }
+  const remoteCommit = checked([git, "ls-remote", "--exit-code", pushUrl, branchRef], env,
+    "Der Branch " + branch + " muss auf GitHub vorhanden sein.");
+  if (remoteCommit !== commit + "\t" + branchRef) {
+    throw Error("Lokaler Branch und GitHub-Branch unterscheiden sich. Synchronisiere zuerst " + branch + ".");
+  }
 
   const ref = spawn([gh, "api", "--hostname", "github.com", "repos/" + repo + "/git/ref/tags/" + tag], env);
   if (ref.exitCode === 0) throw Error("Das Git-Tag " + tag + " existiert bereits. Prüfe den Tag oder erhöhe die Version.");
   if (!/HTTP 404/.test(ref.stderr.toString())) {
     throw Error("Das Git-Tag konnte nicht zuverlässig geprüft werden. " + ref.stderr.toString().trim());
   }
-  return { gh, repo, commit, tag };
+  return { gh, repo, git, commit, branchRef, pushUrl };
 }
 
-function verifyApk(tools: ReleaseTools, apk: string) {
+function verifyApk(tools: ReleaseTools, apk: string, expectedVersion: ReleaseVersion) {
   const badging = checked([join(tools.buildTools, tools.executable("aapt2")), "dump", "badging", apk],
     tools.env, "APK-Metadaten konnten nicht gelesen werden.");
   const actual = badging.match(/^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'/m);
-  if (!actual || actual[1] !== version.applicationId || actual[2] !== String(version.versionCode) ||
-      actual[3] !== version.versionName) throw Error("Paketname oder Version der APK stimmen nicht mit version.json überein.");
+  if (!actual || actual[1] !== version.applicationId || actual[2] !== String(expectedVersion.versionCode) ||
+      actual[3] !== expectedVersion.versionName) throw Error("Paketname oder Version der APK stimmen nicht mit version.json überein.");
 
   checked([join(tools.buildTools, tools.executable("zipalign")), "-c", "-P", "16", "4", apk],
     tools.env, "APK ist nicht korrekt ausgerichtet.");
@@ -106,28 +125,55 @@ function verifyApk(tools: ReleaseTools, apk: string) {
 }
 
 export function release(tools: ReleaseTools, verifyOnly: boolean) {
-  checkReleaseConfig();
+  checkReleaseConfig(version);
+  const expectedVersion = verifyOnly ? version : nextPatchVersion(version);
+  const tag = "v" + expectedVersion.versionName;
   const env = { ...tools.env, GH_PROMPT_DISABLED: "1", GIT_TERMINAL_PROMPT: "0" };
-  const publish = verifyOnly ? null : githubPreflight(env);
   if (!existsSync(tools.keystore) || !existsSync(tools.properties)) {
     throw Error("Der lokale Release-Schlüssel fehlt. Stelle .dev/signing wieder her oder verwende bei der Ersteinrichtung bun run setup.");
   }
   const notes = join(tools.root, "CHANGELOG.md");
   if (!existsSync(notes) || !readFileSync(notes, "utf8").trim()) throw Error("CHANGELOG.md benötigt Release-Notizen.");
 
-  tools.build();
+  const versionFile = join(tools.root, "version.json");
+  const original = readFileSync(versionFile, "utf8");
+  const publish = verifyOnly ? null : githubPreflight(env, tag);
+  const bumped = JSON.stringify({ ...version, ...expectedVersion }, null, 2) + "\n";
   const apk = join(tools.root, ".dev", "build", version.asset);
-  verifyApk(tools, apk);
   const checksum = apk + ".sha256";
-  const hash = createHash("sha256").update(readFileSync(apk)).digest("hex");
-  writeFileSync(checksum, hash + "  " + version.asset + "\n");
-  console.log("APK und Signatur geprüft. SHA-256: " + hash);
-  if (!publish) return;
+  const stagedApk = join(tools.root, ".dev", "build", ".release-" + process.pid + ".apk");
+  let releaseCommit: string | undefined;
+  let wroteVersion = false;
+  try {
+    if (publish) {
+      if (readFileSync(versionFile, "utf8") !== original) throw Error("version.json wurde während der Vorprüfung geändert.");
+      writeFileSync(versionFile, bumped);
+      wroteVersion = true;
+      console.log("Release " + tag + " mit versionCode " + expectedVersion.versionCode);
+    }
+    tools.build(stagedApk);
+    verifyApk(tools, stagedApk, expectedVersion);
+    const hash = createHash("sha256").update(readFileSync(stagedApk)).digest("hex");
 
-  const { gh, repo, tag, commit } = publish;
+    if (publish) releaseCommit = pushVersion(publish, env, versionFile, bumped, tag);
+    renameSync(stagedApk, apk);
+    writeFileSync(checksum, hash + "  " + version.asset + "\n");
+    console.log(apk);
+    console.log("APK und Signatur geprüft. SHA-256: " + hash);
+  } finally {
+    rmSync(stagedApk, { force: true });
+    if (publish && wroteVersion && !releaseCommit &&
+        spawn([publish.git, "rev-parse", "HEAD"], env).stdout.toString().trim() === publish.commit &&
+        existsSync(versionFile) && readFileSync(versionFile, "utf8") === bumped) {
+      writeFileSync(versionFile, original);
+    }
+  }
+
+  if (!publish || !releaseCommit) return;
+  const { gh, repo } = publish;
   const remote = ["--repo", "github.com/" + repo];
-  const draft = checked([gh, "release", "create", tag, ...remote, "--draft", "--target", commit,
-    "--title", "USBCam " + version.versionName, "--notes-file", notes],
+  const draft = checked([gh, "release", "create", tag, ...remote, "--draft", "--target", releaseCommit,
+    "--title", "USBCam " + expectedVersion.versionName, "--notes-file", notes],
     env, "Der GitHub-Release-Entwurf konnte nicht erstellt werden.");
   checked([gh, "release", "upload", tag, apk, checksum, ...remote], env,
     "Upload fehlgeschlagen. Der Release bleibt als Entwurf erhalten: " + draft);
@@ -135,4 +181,21 @@ export function release(tools: ReleaseTools, verifyOnly: boolean) {
     "Veröffentlichung fehlgeschlagen. Prüfe den Entwurf: " + draft);
   console.log(checked([gh, "release", "view", tag, ...remote, "--json", "url", "--jq", ".url"], env,
     "Release wurde veröffentlicht, der Link konnte nicht gelesen werden."));
+}
+
+function pushVersion(publish: ReturnType<typeof githubPreflight>, env: NodeJS.ProcessEnv,
+  versionFile: string, bumped: string, tag: string) {
+  const { git, commit, branchRef, pushUrl } = publish;
+  if (checked([git, "symbolic-ref", "HEAD"], env, "Git-Branch konnte nicht geprüft werden.") !== branchRef ||
+      checked([git, "rev-parse", "HEAD"], env, "Git-Commit konnte nicht geprüft werden.") !== commit ||
+      checked([git, "status", "--porcelain"], env, "Git-Arbeitsstand konnte nicht geprüft werden.") !== "M version.json" ||
+      readFileSync(versionFile, "utf8") !== bumped) {
+    throw Error("Der Git-Arbeitsstand hat sich während des Builds geändert.");
+  }
+  checked([git, "commit", "--only", "-m", "Release " + tag, "--", "version.json"], env,
+    "Die neue Version konnte nicht committed werden.");
+  const releaseCommit = checked([git, "rev-parse", "HEAD"], env, "Release-Commit konnte nicht gelesen werden.");
+  checked([git, "push", pushUrl, releaseCommit + ":" + branchRef], env,
+    "Der Versionscommit ist lokal gespeichert. Der Push nach GitHub ist fehlgeschlagen.");
+  return releaseCommit;
 }

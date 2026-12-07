@@ -35,7 +35,10 @@ const keystore = join(signing, "release.p12");
 
 function run(command: string[], extraEnv: Record<string, string> = {}) {
   const result = Bun.spawnSync(command, { env: { ...env, ...extraEnv }, stdin: "inherit", stdout: "inherit", stderr: "inherit" });
-  if (result.exitCode !== 0) process.exit(result.exitCode || 1);
+  if (result.exitCode !== 0) {
+    if (Bun.argv[2] === "release") throw Error("Release-Build fehlgeschlagen (Exitcode " + (result.exitCode ?? 1) + ").");
+    process.exit(result.exitCode || 1);
+  }
 }
 
 function deviceCommand(): string[] {
@@ -104,7 +107,8 @@ function apkName(variant: "release" | "debug") {
   return variant === "release" ? version.asset : "USBCam-debug.apk";
 }
 
-function build(variant: "release" | "debug", preserveSigningKey = false) {
+function build(variant: "release" | "debug", preserveSigningKey = false,
+    target = join(".dev", "build", apkName(variant))) {
   if (variant === "release") {
     if (preserveSigningKey && (!existsSync(keystore) || !existsSync(properties))) {
       throw Error("Der vorhandene Release-Schlüssel fehlt.");
@@ -113,24 +117,25 @@ function build(variant: "release" | "debug", preserveSigningKey = false) {
   } else debugKey();
   gradle(variant === "release" ? ":app:assembleRelease" : ":app:assembleDebug");
   const source = join(".dev", "gradle", "app", "outputs", "apk", variant, "app-" + variant + ".apk");
-  const target = join(".dev", "build", apkName(variant));
   mkdirSync(dirname(target), { recursive: true });
   const staged = target + "." + process.pid + ".tmp";
   copyFileSync(source, staged);
   renameSync(staged, target);
-  if (variant === "release") rmSync(target + ".sha256", { force: true });
-  console.log(resolve(target));
+  if (!preserveSigningKey) {
+    if (variant === "release") rmSync(target + ".sha256", { force: true });
+    console.log(resolve(target));
+  }
 }
 
 switch (Bun.argv[2]) {
   case "release": {
     try {
-      if (Bun.argv[3] && Bun.argv[3] !== "verify") throw Error("Verwendung: bun run release [verify]");
+      if (Bun.argv[3] && Bun.argv[3] !== "verify") throw Error("Verwendung: bun run release erhöht die Patchversion und pusht den Versionscommit. bun run release verify prüft die aktuelle Version lokal.");
       release({
         root, buildTools, executable, env, keystore, properties,
         java: join(javaHome, "bin", executable("java")),
         keytool: join(javaHome, "bin", executable("keytool")),
-        build: () => { checkToolchain(); build("release", true); },
+        build: destination => { checkToolchain(); build("release", true, destination); },
       }, Bun.argv[3] === "verify");
     } catch (error) {
       console.error(error instanceof Error ? error.message : String(error));

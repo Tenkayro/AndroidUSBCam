@@ -5,6 +5,7 @@ USBCam by **Tenkayro** turns an Android device into a viewfinder and recorder fo
 ## Features
 
 - **Live preview.** Choose a supported resolution and frame rate, open the preview in fullscreen, and mirror or rotate the image.
+- **Optional video stabilization.** Smooth minor camera shake in the live preview and video recordings. Stabilization crops the video slightly and is off by default.
 - **Photo and video capture.** Save JPEG photos and MP4 videos directly to your Android gallery and open your latest capture from the camera screen.
 - **USB audio.** Record from a supported webcam microphone and optionally listen to it live with a level meter and volume control. USBCam uses the phone microphone only when you select it.
 - **Per-camera settings.** USBCam remembers your preferences for each webcam. Adjust focus, exposure, brightness, and more when the webcam supports those controls.

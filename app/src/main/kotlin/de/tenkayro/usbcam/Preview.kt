@@ -16,7 +16,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.min
 
-internal data class ImageTransform(val rotation: Int = 0, val mirror: Boolean = false) {
+internal data class ImageTransform(val rotation: Int = 0, val mirror: Boolean = false, val stabilize: Boolean = false) {
     val sideways get() = rotation % 180 != 0
 }
 
@@ -24,6 +24,7 @@ internal class Preview(
     private val ready: (Surface) -> Unit,
     private val frameShown: (Long) -> Unit,
     private val failed: (Throwable) -> Unit,
+    private val stabilizationFailed: (Long, Throwable) -> Unit = { _, _ -> },
 ) {
     private val thread = HandlerThread("USBCam-GL").apply { start() }
     private val handler = Handler(thread.looper)
@@ -45,7 +46,18 @@ internal class Preview(
                         texture.updateTexImage()
                         texture.getTransformMatrix(renderer.textureMatrix)
                         renderer.hasFrame = generation != 0L
-                        if (renderer.hasFrame) lastFrameAt = android.os.SystemClock.elapsedRealtime()
+                        if (renderer.hasFrame) {
+                            lastFrameAt = android.os.SystemClock.elapsedRealtime()
+                            if (transform.stabilize) {
+                                try {
+                                    renderer.analyzeMotion(System.nanoTime())
+                                } catch (error: Exception) {
+                                    transform = transform.copy(stabilize = false)
+                                    renderer.resetMotion()
+                                    stabilizationFailed(generation, error)
+                                }
+                            }
+                        }
                         renderer.drawPreview(transform)
                         renderer.drawVideo(transform)
                         if (!firstFrame && renderer.hasFrame) {
@@ -75,6 +87,7 @@ internal class Preview(
             generation = token
             firstFrame = false
             lastFrameAt = 0L
+            renderer.resetMotion()
             renderer.hasFrame = false
             renderer.width = width
             renderer.height = height
@@ -96,8 +109,11 @@ internal class Preview(
 
     fun resize() = handler.post { guarded { gl?.drawPreview(transform) } }
     fun transform(value: ImageTransform) = handler.post {
-        transform = value
-        guarded { gl?.drawPreview(transform) }
+        guarded {
+            if (transform.stabilize && !value.stabilize) gl?.resetMotion()
+            transform = value
+            gl?.drawPreview(transform)
+        }
     }
 
     fun photo(done: (Result<Bitmap>) -> Unit) = handler.post {
@@ -146,6 +162,14 @@ internal class Preview(
         private var encoder: EGLSurface = EGL14.EGL_NO_SURFACE
         private var recording: Recording? = null
         private val dimension = IntArray(1)
+        private var motion: MotionSampler? = null
+        private var correction: Stabilization? = null
+        private var sampledAt = 0L
+
+        private class MotionSampler(val surface: EGLSurface, val width: Int, val height: Int) {
+            val estimator = VideoStabilizer(width, height)
+            val pixels = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.LITTLE_ENDIAN)
+        }
 
         val source: SurfaceTexture
         val input: Surface
@@ -265,6 +289,47 @@ internal class Preview(
             return dimension[0]
         }
 
+        fun analyzeMotion(timeNanos: Long) {
+            // Analyze at about 30 Hz on fast streams. Never read back a full webcam frame.
+            if (timeNanos - sampledAt < 25_000_000L) return
+            val sampler = motion ?: run {
+                val longEdge = maxOf(width, height)
+                val w = (144 * width / longEdge).coerceAtLeast(64)
+                val h = (144 * height / longEdge).coerceAtLeast(64)
+                val surface = pbuffer(w, h)
+                check(surface != EGL14.EGL_NO_SURFACE)
+                MotionSampler(surface, w, h).also { motion = it }
+            }
+            sampledAt = timeNanos
+            try {
+                current(sampler.surface)
+                GLES20.glViewport(0, 0, sampler.width, sampler.height)
+                drawTexture(untransformed)
+                sampler.pixels.clear()
+                GLES20.glReadPixels(0, 0, sampler.width, sampler.height,
+                    GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, sampler.pixels)
+                check(GLES20.glGetError() == GLES20.GL_NO_ERROR)
+                val luminance = sampler.estimator.input
+                for (i in luminance.indices) {
+                    val pixel = sampler.pixels.getInt(i * 4)
+                    val red = pixel and 255
+                    val green = (pixel ushr 8) and 255
+                    val blue = (pixel ushr 16) and 255
+                    luminance[i] = ((77 * red + 150 * green + 29 * blue) shr 8).toByte()
+                }
+                correction = sampler.estimator.update(timeNanos)
+            } finally {
+                current(idle)
+            }
+        }
+
+        fun resetMotion() {
+            motion?.let { EGL14.eglDestroySurface(display, it.surface) }
+            motion = null
+            correction = null
+            sampledAt = 0L
+        }
+
         fun drawPreview(transform: ImageTransform) {
             if (output == EGL14.EGL_NO_SURFACE) return
             val w = dimension(output, EGL14.EGL_WIDTH)
@@ -272,7 +337,7 @@ internal class Preview(
             if (w <= 0 || h <= 0) return
             current(output)
             try {
-                draw(w, h, transform)
+                draw(w, h, transform, stabilization = correction)
                 EGL14.eglSwapBuffers(display, output)
             } finally {
                 current(idle)
@@ -290,7 +355,7 @@ internal class Preview(
             if (!hasFrame || !video.acceptingFrames) return
             current(encoder)
             try {
-                draw(video.width, video.height, transform)
+                draw(video.width, video.height, transform, stabilization = correction)
                 val now = System.nanoTime()
                 val timestamp = source.timestamp
                 val frameTime = if (timestamp in (now - 500_000_000L)..now) timestamp else now
@@ -329,7 +394,8 @@ internal class Preview(
             }
         }
 
-        private fun draw(w: Int, h: Int, transform: ImageTransform, upsideDown: Boolean = false) {
+        private fun draw(w: Int, h: Int, transform: ImageTransform, upsideDown: Boolean = false,
+            stabilization: Stabilization? = null) {
             GLES20.glViewport(0, 0, w, h)
             GLES20.glClearColor(0f, 0f, 0f, 1f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
@@ -340,18 +406,35 @@ internal class Preview(
             val vw = (imageWidth * scale).toInt().coerceIn(1, w)
             val vh = (imageHeight * scale).toInt().coerceIn(1, h)
             GLES20.glViewport((w - vw) / 2, (h - vh) / 2, vw, vh)
+            drawTexture(transform, upsideDown, stabilization)
+        }
 
+        private fun drawTexture(transform: ImageTransform, upsideDown: Boolean = false,
+            stabilization: Stabilization? = null) {
             coordinates.clear()
             for (index in 0..3) {
                 var x = (index % 2).toFloat()
                 var y = (index / 2).toFloat()
                 if (upsideDown) y = 1 - y
                 if (transform.mirror) x = 1 - x
-                when (transform.rotation) {
-                    90 -> { coordinates.put(1 - y); coordinates.put(x) }
-                    180 -> { coordinates.put(1 - x); coordinates.put(1 - y) }
-                    270 -> { coordinates.put(y); coordinates.put(1 - x) }
-                    else -> { coordinates.put(x); coordinates.put(y) }
+                val rawX = when (transform.rotation) {
+                    90 -> 1 - y
+                    180 -> 1 - x
+                    270 -> y
+                    else -> x
+                }
+                val rawY = when (transform.rotation) {
+                    90 -> x
+                    180 -> 1 - y
+                    270 -> 1 - x
+                    else -> y
+                }
+                if (stabilization == null) {
+                    coordinates.put(rawX)
+                    coordinates.put(rawY)
+                } else {
+                    coordinates.put(stabilization.offsetX + stabilization.scaleX * rawX + stabilization.skewX * rawY)
+                    coordinates.put(stabilization.offsetY + stabilization.skewY * rawX + stabilization.scaleY * rawY)
                 }
             }
             coordinates.flip()
@@ -369,6 +452,7 @@ internal class Preview(
         fun close() {
             stopVideo()
             detach(outputTexture)
+            resetMotion()
             input.release()
             source.release()
             GLES20.glDeleteProgram(program)
@@ -381,6 +465,8 @@ internal class Preview(
         }
 
         private companion object {
+            val untransformed = ImageTransform()
+
             fun floats(vararg values: Float) = ByteBuffer.allocateDirect(values.size * 4)
                 .order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(values); flip() }
         }

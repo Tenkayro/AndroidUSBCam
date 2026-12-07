@@ -92,6 +92,17 @@ internal class UsbSession(context: Context) {
         ready = { surface -> worker.post { input = surface; scan() } },
         frameShown = { token -> worker.post { firstFrame(token) } },
         failed = { error -> worker.post { graphicsError(error) } },
+        stabilizationFailed = { generation, error -> worker.post {
+            if (generation != token) return@post
+            val prefs = preferences
+            val current = mutable.value.options
+            if (prefs != null && current.transform.stabilize) {
+                val updated = current.copy(transform = current.transform.copy(stabilize = false))
+                updated.save(prefs)
+                mutable.update { it.copy(options = updated) }
+                notify(strings.getString(R.string.stabilization_unavailable), error)
+            }
+        } },
     )
 
     private val permissionReceiver = object : BroadcastReceiver() {
