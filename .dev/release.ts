@@ -105,8 +105,12 @@ function verifyApk(tools: ReleaseTools, apk: string, expectedVersion: ReleaseVer
   const badging = checked([join(tools.buildTools, tools.executable("aapt2")), "dump", "badging", apk],
     tools.env, "APK-Metadaten konnten nicht gelesen werden.");
   const actual = badging.match(/^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'/m);
+  const expectedPackage = version.applicationId + " " + expectedVersion.versionName + " (" + expectedVersion.versionCode + ")";
   if (!actual || actual[1] !== version.applicationId || actual[2] !== String(expectedVersion.versionCode) ||
-      actual[3] !== expectedVersion.versionName) throw Error("Paketname oder Version der APK stimmen nicht mit version.json überein.");
+      actual[3] !== expectedVersion.versionName) {
+    const actualPackage = actual ? actual[1] + " " + actual[3] + " (" + actual[2] + ")" : "keine lesbaren Paketdaten";
+    throw Error("APK erwartet " + expectedPackage + ", gefunden " + actualPackage + ".");
+  }
 
   checked([join(tools.buildTools, tools.executable("zipalign")), "-c", "-P", "16", "4", apk],
     tools.env, "APK ist nicht korrekt ausgerichtet.");

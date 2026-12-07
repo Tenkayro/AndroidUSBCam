@@ -15,7 +15,8 @@ abstract class GenerateAppLocales extends DefaultTask {
     }
 }
 
-def version = new groovy.json.JsonSlurper().parse(rootProject.file('version.json'))
+def versionContents = providers.fileContents(rootProject.layout.projectDirectory.file('version.json')).asText
+def version = new groovy.json.JsonSlurper().parseText(versionContents.get())
 def locales = ['en'] + file('src/main/res').listFiles().findAll { dir ->
     new File(dir, 'strings.xml').isFile() &&
         (dir.name ==~ /values-[a-z]{2,3}(-r[A-Z]{2})?/ || dir.name ==~ /values-b\+[A-Za-z0-9+]+/)
