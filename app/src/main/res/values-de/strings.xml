@@ -45,8 +45,6 @@
     <string name="monitor_audio">Live-Ton</string>
     <string name="playback_volume">Wiedergabelautstärke</string>
     <string name="mirror_image">Bild spiegeln</string>
-    <string name="video_stabilization">Videostabilisierung</string>
-    <string name="stabilization_unavailable">Die Videostabilisierung konnte nicht ausgeführt werden und wurde ausgeschaltet.</string>
     <string name="rotate_image">Bild drehen</string>
     <string name="degrees">%1$d°</string>
     <string name="auto_bitrate">Automatische Video-Bitrate</string>

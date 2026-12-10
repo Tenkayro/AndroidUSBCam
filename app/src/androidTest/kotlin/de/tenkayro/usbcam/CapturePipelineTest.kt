@@ -20,13 +20,13 @@ class CapturePipelineTest {
         val ready = LinkedBlockingQueue<Surface>()
         val frames = LinkedBlockingQueue<Long>()
         val errors = LinkedBlockingQueue<Throwable>()
-        val preview = Preview({ ready.add(it) }, { frames.add(it) }, { errors.add(it) }, { _, error -> errors.add(error) })
+        val preview = Preview({ ready.add(it) }, { frames.add(it) }, { errors.add(it) })
         val input = ready.poll(6, TimeUnit.SECONDS) ?: throw AssertionError("EGL initialization failed", errors.poll())
         val gallery = Gallery(context)
         val outputs = mutableListOf<Capture>()
         try {
             preview.stream(320, 240, 1)
-            preview.transform(ImageTransform(rotation = 90, mirror = true, stabilize = true))
+            preview.transform(ImageTransform(rotation = 90, mirror = true))
             repeat(3) { paint(input); Thread.sleep(30) }
             assertEquals(1L, frames.poll(4, TimeUnit.SECONDS))
             val photos = LinkedBlockingQueue<Result<android.graphics.Bitmap>>()

@@ -101,9 +101,6 @@ private fun ImageSettings(state: SessionState, session: UsbSession, mode: Stream
             session.options { it.copy(transform = it.transform.copy(rotation = (it.transform.rotation + 90) % 360)) }
         }) { Text(stringResource(R.string.degrees, state.options.transform.rotation)) }
     }
-    SwitchRow(stringResource(R.string.video_stabilization), state.options.transform.stabilize, canChange) { value ->
-        session.options { it.copy(transform = it.transform.copy(stabilize = value)) }
-    }
     val bitrate = state.options.bitrate
     SwitchRow(stringResource(R.string.auto_bitrate), bitrate == 0, canChange) { value ->
         session.options { it.copy(bitrate = if (value) 0 else videoBitrate(mode)) }

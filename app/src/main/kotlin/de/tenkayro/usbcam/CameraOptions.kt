@@ -24,7 +24,6 @@ internal data class CameraOptions(
             putString("mode", mode)
             putBoolean("mirror", transform.mirror)
             putInt("rotation", transform.rotation)
-            putBoolean("stabilize", transform.stabilize)
             putInt("bitrate", bitrate)
             putInt("jpegQuality", jpegQuality)
             putString("audio", audio)
@@ -37,8 +36,7 @@ internal data class CameraOptions(
     companion object {
         fun load(prefs: SharedPreferences) = CameraOptions(
             prefs.getString("mode", null),
-            ImageTransform(prefs.getInt("rotation", 0), prefs.getBoolean("mirror", false),
-                prefs.getBoolean("stabilize", false)),
+            ImageTransform(prefs.getInt("rotation", 0), prefs.getBoolean("mirror", false)),
             prefs.getInt("bitrate", 0), prefs.getInt("jpegQuality", 94),
             prefs.getString("audio", AUDIO_AUTO) ?: AUDIO_AUTO,
             prefs.getBoolean("muted", false), prefs.getBoolean("monitor", false),
