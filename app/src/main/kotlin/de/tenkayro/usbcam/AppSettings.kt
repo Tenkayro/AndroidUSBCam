@@ -29,6 +29,13 @@ internal enum class AppOrientation(val request: Int, @param:StringRes @get:Strin
     LANDSCAPE(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, R.string.orientation_landscape)
 }
 
+internal fun nextToggleOrientation(current: AppOrientation, isCurrentlyLandscape: Boolean): AppOrientation =
+    when (current) {
+        AppOrientation.PORTRAIT -> AppOrientation.LANDSCAPE
+        AppOrientation.LANDSCAPE -> AppOrientation.PORTRAIT
+        AppOrientation.AUTOMATIC -> if (isCurrentlyLandscape) AppOrientation.PORTRAIT else AppOrientation.LANDSCAPE
+    }
+
 private fun appLanguages(context: Context): List<Locale> = buildList {
     context.resources.getXml(R.xml.app_locales).use { xml ->
         while (xml.next() != XmlPullParser.END_DOCUMENT) {

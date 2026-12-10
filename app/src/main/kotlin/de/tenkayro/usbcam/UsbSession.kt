@@ -61,8 +61,8 @@ internal data class SessionState(
 )
 
 internal class UsbSession(context: Context) {
-    private val strings = context
     private val app = context.applicationContext
+    private val strings: Context get() = localizedAppContext(app)
     private val usb = app.getSystemService(UsbManager::class.java)
     private val audioManager = app.getSystemService(AudioManager::class.java)
     private val gallery = Gallery(app)
@@ -75,6 +75,8 @@ internal class UsbSession(context: Context) {
     private val permissionAction = "${app.packageName}.USB_PERMISSION"
 
     private var active = false
+    private var uiVisible = false
+    private var backgroundServiceActive = false
     private var destroyed = false
     private var input: Surface? = null
     private var renderError: Throwable? = null
@@ -151,15 +153,42 @@ internal class UsbSession(context: Context) {
         }
     }
 
-    fun resume() = worker.post {
-        active = true
-        scan()
+    fun resume() = setUiVisible(true)
+
+    fun pause() = setUiVisible(false)
+
+    fun setUiVisible(visible: Boolean) = worker.post {
+        uiVisible = visible
+        if (visible) {
+            active = true
+            scan()
+            if (engine != null) refreshAudio()
+        } else if (hasBackgroundWork()) {
+            active = true
+            refreshAudio()
+        } else {
+            active = false
+            // USB permission and external gallery may cover the activity.
+            closeCamera()
+        }
     }
 
-    fun pause() = worker.post {
-        active = false
-        // USB permission and external gallery may cover the activity.
-        closeCamera()
+    fun stopActiveCapture() = worker.post {
+        if (video != null) stopVideo()
+        if (liveStream != null) stopStream(notifyStopped = true)
+    }
+
+    private fun hasBackgroundWork(): Boolean =
+        video != null || mutable.value.savingVideo || liveStream != null
+
+    private fun syncCaptureService() {
+        val shouldRun = hasBackgroundWork()
+        if (shouldRun && !backgroundServiceActive) {
+            backgroundServiceActive = true
+            CaptureService.sync(app, true)
+        } else if (!shouldRun) {
+            backgroundServiceActive = false
+        }
     }
 
     fun rescan() = worker.post { scan() }
@@ -508,13 +537,14 @@ internal class UsbSession(context: Context) {
             stopVideo()
             stopStream()
         }
-        val enabled = active && !config.muted && (config.monitor || expectAudioId != null)
+        val wantMonitor = config.monitor && uiVisible
+        val enabled = active && !config.muted && (wantMonitor || expectAudioId != null)
         if (!enabled || chosen == null || chosen.id != inputAudioId) closeAudio()
         if (!enabled || chosen == null ||
             app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
         try {
             val audio = audio(chosen)
-            audio.play = config.monitor
+            audio.play = wantMonitor
             audio.volume = config.volume
             audio.noiseSuppression = config.noiseSuppression
         } catch (error: Exception) {
@@ -615,6 +645,7 @@ internal class UsbSession(context: Context) {
             capture?.sink = recording
             mutable.update { it.copy(recordingSince = android.os.SystemClock.elapsedRealtime(), recordingHasAudio = capture != null,
                 message = if (device == null && !config.muted) strings.getString(R.string.recording_without_audio) else null) }
+            syncCaptureService()
             preview.record(recording) { result ->
                 result.exceptionOrNull()?.let { error -> worker.post {
                     if (video === recording) {
@@ -646,8 +677,15 @@ internal class UsbSession(context: Context) {
                     worker.post {
                         mutable.update { it.copy(savingVideo = false) }
                         saved(result)
-                        if (destroyed) finishDestroy()
-                        else if (engine == null) scan()
+                        syncCaptureService()
+                        if (!uiVisible && !hasBackgroundWork()) {
+                            active = false
+                            closeCamera()
+                        } else if (destroyed) {
+                            finishDestroy()
+                        } else if (engine == null) {
+                            scan()
+                        }
                     }
                 }
             }
@@ -721,6 +759,7 @@ internal class UsbSession(context: Context) {
                     message = if (wantsAudio && device == null) strings.getString(R.string.streaming_without_audio) else null,
                 )
             }
+            syncCaptureService()
             preview.record(stream) { result ->
                 result.exceptionOrNull()?.let { error -> worker.post {
                     if (liveStream === stream) {
@@ -750,7 +789,16 @@ internal class UsbSession(context: Context) {
                 message = if (notifyStopped) strings.getString(R.string.stream_stopped) else it.message,
             )
         }
-        preview.stopRecording { stream.finish() }
+        preview.stopRecording {
+            stream.finish()
+            worker.post {
+                syncCaptureService()
+                if (!uiVisible && !hasBackgroundWork()) {
+                    active = false
+                    closeCamera()
+                }
+            }
+        }
     }
 
     private fun saved(result: Result<Capture>) {

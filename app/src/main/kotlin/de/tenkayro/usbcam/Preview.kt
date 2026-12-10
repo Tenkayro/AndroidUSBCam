@@ -85,7 +85,7 @@ internal class Preview(
         }
     }
 
-    fun attach(texture: SurfaceTexture) = handler.post { guarded { gl?.attach(texture) } }
+    fun attach(texture: SurfaceTexture) = handler.post { guarded { gl?.attach(texture, transform) } }
     fun detach(texture: SurfaceTexture) {
         if (!handler.post {
             try {
@@ -242,13 +242,14 @@ internal class Preview(
         private fun pbuffer(w: Int, h: Int) = EGL14.eglCreatePbufferSurface(display, config,
             intArrayOf(EGL14.EGL_WIDTH, w, EGL14.EGL_HEIGHT, h, EGL14.EGL_NONE), 0)
 
-        fun attach(texture: SurfaceTexture) {
+        fun attach(texture: SurfaceTexture, transform: ImageTransform) {
             detach(outputTexture)
             val surface = Surface(texture)
             try {
                 output = window(surface)
                 outputTexture = texture
                 outputWindow = surface
+                if (hasFrame) drawPreview(transform)
             } catch (error: Exception) {
                 surface.release()
                 throw error

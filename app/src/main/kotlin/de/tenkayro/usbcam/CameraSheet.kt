@@ -46,7 +46,7 @@ import kotlin.math.roundToInt
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun CameraSheet(panel: Panel, state: SessionState, session: UsbSession,
-    withMicrophone: (() -> Unit) -> Unit, close: () -> Unit) {
+    withMicrophone: (() -> Unit) -> Unit, withCapture: (Boolean, () -> Unit) -> Unit, close: () -> Unit) {
     val mode = state.mode ?: return
     val canChange = state.recordingSince == null && !state.savingVideo && state.streamStatus == StreamStatus.OFF
     LaunchedEffect(panel) {
@@ -90,7 +90,7 @@ internal fun CameraSheet(panel: Panel, state: SessionState, session: UsbSession,
                     }
                 Panel.AUDIO -> AudioSettings(state, session, canChange, withMicrophone)
                 Panel.SETTINGS -> ImageSettings(state, session, mode, canChange, close)
-                Panel.STREAM -> StreamSettings(state, session, canChange, withMicrophone)
+                Panel.STREAM -> StreamSettings(state, session, canChange, withCapture, close)
             }
         }
     }
@@ -101,20 +101,46 @@ private fun StreamSettings(
     state: SessionState,
     session: UsbSession,
     canChange: Boolean,
-    withMicrophone: (() -> Unit) -> Unit,
+    withCapture: (Boolean, () -> Unit) -> Unit,
+    close: () -> Unit,
 ) {
     val context = LocalContext.current
     val config = state.streamConfig
     val streaming = state.streamStatus != StreamStatus.OFF
     val canToggleStream = state.recordingSince == null && !state.savingVideo
     var showKey by remember { mutableStateOf(false) }
+    var confirmGoLive by remember { mutableStateOf(false) }
+    val wantsAudio = config.includeAudio && !state.options.muted && state.audioSource != null
 
     val startOrStop: () -> Unit = {
-        if (!streaming && config.includeAudio && !state.options.muted && state.audioSource != null) {
-            withMicrophone { session.toggleStream() }
-        } else {
+        if (streaming) {
             session.toggleStream()
+        } else if (buildStreamUrl(config.serverUrl, config.streamKey) == null) {
+            session.toggleStream()
+        } else {
+            confirmGoLive = true
         }
+    }
+
+    if (confirmGoLive) {
+        val platformLabel = stringResource(presetLabelRes(config.preset))
+        val resolutionLabel = streamResolutionLabel(config.resolution, context)
+        val audioLabel = stringResource(if (wantsAudio) R.string.stream_confirm_audio_on else R.string.stream_confirm_audio_off)
+        AlertDialog(
+            onDismissRequest = { confirmGoLive = false },
+            title = { Text(stringResource(R.string.stream_confirm_title)) },
+            text = { Text(stringResource(R.string.stream_confirm_body, platformLabel, resolutionLabel, config.videoBitrateKbps, audioLabel)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmGoLive = false
+                    close()
+                    withCapture(wantsAudio) { session.toggleStream() }
+                }) { Text(stringResource(R.string.stream_confirm_action)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmGoLive = false }) { Text(stringResource(R.string.cancel)) }
+            },
+        )
     }
 
     Button(

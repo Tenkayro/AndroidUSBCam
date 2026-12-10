@@ -4,8 +4,9 @@ import android.Manifest
 import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Bundle
 import android.net.Uri
+import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.viewModels
@@ -47,7 +48,10 @@ class MainActivity : AppCompatActivity() {
     }
     private lateinit var session: UsbSession
     private var autoRequestedCamera = false
+    private var askedNotifications = false
     private var audioAction: (() -> Unit)? = null
+    private var captureAction: (() -> Unit)? = null
+    private var captureNeedsMic = false
     private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         session.rescan()
     }
@@ -58,13 +62,26 @@ class MainActivity : AppCompatActivity() {
         if (allowed) action?.invoke()
         else session.notify(getString(R.string.mic_denied))
     }
+    private val capturePermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        val needsMic = captureNeedsMic
+        val action = captureAction
+        captureAction = null
+        captureNeedsMic = false
+        if (needsMic) session.audioPermissionResult()
+        if (!needsMic || checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            action?.invoke()
+        } else {
+            session.notify(getString(R.string.mic_denied))
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         autoRequestedCamera = savedInstanceState?.getBoolean("cameraAsked") ?: false
+        askedNotifications = savedInstanceState?.getBoolean("notificationsAsked") ?: false
         enableEdgeToEdge()
-        session = UsbSession(this)
+        session = SessionHost.get(applicationContext)
         val savedOrientation = displayPreferences.getString("orientation", null)
         orientation = AppOrientation.entries.firstOrNull { it.name == savedOrientation } ?: AppOrientation.AUTOMATIC
         if (requestedOrientation != orientation.request) requestedOrientation = orientation.request
@@ -81,14 +98,14 @@ class MainActivity : AppCompatActivity() {
             }
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) Dark else Light) {
                 CameraScreen(state, session, { cameraPermission.launch(Manifest.permission.CAMERA) },
-                    ::withMicrophone, ::openRecent, ::immersive, updates, foreground, installAllowed, ::installUpdate,
+                    ::withMicrophone, ::withCapture, ::openRecent, ::immersive, updates, foreground, installAllowed, ::installUpdate,
                     orientation, ::changeOrientation)
             }
         }
         updates.start()
     }
 
-    override fun onStart() { super.onStart(); session.resume() }
+    override fun onStart() { super.onStart(); session.setUiVisible(true) }
     override fun onResume() {
         super.onResume()
         foreground = true
@@ -100,21 +117,44 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
     }
 
-    override fun onStop() { session.pause(); super.onStop() }
-    override fun onDestroy() { session.destroy(); super.onDestroy() }
+    override fun onStop() { session.setUiVisible(false); super.onStop() }
+    override fun onDestroy() { super.onDestroy() }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); session.rescan() }
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("cameraAsked", autoRequestedCamera)
+        outState.putBoolean("notificationsAsked", askedNotifications)
         super.onSaveInstanceState(outState)
     }
 
     private fun withMicrophone(action: () -> Unit) {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) action()
-        else if (audioAction == null) {
+        else if (audioAction == null && captureAction == null) {
             audioAction = action
             audioPermission.launch(Manifest.permission.RECORD_AUDIO)
         }
+    }
+
+    private fun withCapture(needsMic: Boolean, action: () -> Unit) {
+        val missing = buildList {
+            if (needsMic && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                add(Manifest.permission.RECORD_AUDIO)
+            }
+            if (Build.VERSION.SDK_INT >= 33 && !askedNotifications &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        if (missing.isEmpty()) {
+            action()
+            return
+        }
+        if (audioAction != null || captureAction != null) return
+        if (Manifest.permission.POST_NOTIFICATIONS in missing) askedNotifications = true
+        captureNeedsMic = Manifest.permission.RECORD_AUDIO in missing
+        captureAction = action
+        capturePermissions.launch(missing.toTypedArray())
     }
 
     private fun openRecent(capture: Capture) {

@@ -1,8 +1,14 @@
 package de.tenkayro.usbcam
 
+import android.content.res.Configuration
 import android.graphics.SurfaceTexture
 import android.view.TextureView
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -52,7 +58,8 @@ internal enum class Panel { RESOLUTION, FPS, AUDIO, SETTINGS, STREAM }
 
 @Composable
 internal fun CameraScreen(state: SessionState, session: UsbSession, requestCamera: () -> Unit,
-    withMicrophone: (() -> Unit) -> Unit, openRecent: (Capture) -> Unit, immersive: (Boolean) -> Unit,
+    withMicrophone: (() -> Unit) -> Unit, withCapture: (Boolean, () -> Unit) -> Unit,
+    openRecent: (Capture) -> Unit, immersive: (Boolean) -> Unit,
     updates: UpdateViewModel, foreground: Boolean, installAllowed: Boolean, installUpdate: () -> Unit,
     orientation: AppOrientation, changeOrientation: (AppOrientation) -> Unit) {
     var fullscreen by rememberSaveable { mutableStateOf(false) }
@@ -87,10 +94,17 @@ internal fun CameraScreen(state: SessionState, session: UsbSession, requestCamer
     LaunchedEffect(fullscreen) { immersive(fullscreen) }
     BackHandler(fullscreen) { fullscreen = false }
 
+    val isCurrentlyLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val rotateScreen: () -> Unit = {
+        changeOrientation(nextToggleOrientation(orientation, isCurrentlyLandscape))
+    }
+
     val record: () -> Unit = {
-        if (state.recordingSince == null && !state.options.muted && state.audioSource != null)
-            withMicrophone { session.toggleVideo() }
-        else session.toggleVideo()
+        if (state.recordingSince == null) {
+            withCapture(!state.options.muted && state.audioSource != null) { session.toggleVideo() }
+        } else {
+            session.toggleVideo()
+        }
     }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -98,7 +112,7 @@ internal fun CameraScreen(state: SessionState, session: UsbSession, requestCamer
             val landscape = maxWidth > maxHeight && maxWidth >= 550.dp
             val shape = RoundedCornerShape(if (fullscreen) 0.dp else 24.dp)
             if (fullscreen) {
-                CameraPreview(Modifier.fillMaxSize(), shape, state, session, requestCamera) { fullscreen = false }
+                CameraPreview(Modifier.fillMaxSize(), shape, state, session, requestCamera, true, rotateScreen) { fullscreen = false }
                 Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 14.dp)) {
                     Actions(state, session, record, openRecent, Modifier.clip(RoundedCornerShape(26.dp))
                         .background(MaterialTheme.colorScheme.surface).padding(horizontal = 10.dp, vertical = 4.dp))
@@ -116,10 +130,10 @@ internal fun CameraScreen(state: SessionState, session: UsbSession, requestCamer
                     end = insets.calculateEndPadding(direction) + 12.dp,
                     bottom = insets.calculateBottomPadding() + 6.dp,
                 ), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    CameraPreview(Modifier.weight(1f).fillMaxHeight(), shape, state, session, requestCamera) { fullscreen = true }
+                    CameraPreview(Modifier.weight(1f).fillMaxHeight(), shape, state, session, requestCamera, false, rotateScreen) { fullscreen = true }
                     Column(Modifier.width(250.dp).fillMaxHeight().verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                        Header(state, session, true) { appSettings = true }
+                        Header(state, session, true, rotateScreen) { appSettings = true }
                         QuickSettings(state) { panel = it }
                         Actions(state, session, record, openRecent)
                         Message(state, session)
@@ -132,8 +146,8 @@ internal fun CameraScreen(state: SessionState, session: UsbSession, requestCamer
                     end = insets.calculateEndPadding(direction) + 16.dp,
                     bottom = insets.calculateBottomPadding() + 10.dp,
                 ), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Header(state, session, false) { appSettings = true }
-                    CameraPreview(Modifier.fillMaxWidth().weight(1f), shape, state, session, requestCamera) { fullscreen = true }
+                    Header(state, session, false, rotateScreen) { appSettings = true }
+                    CameraPreview(Modifier.fillMaxWidth().weight(1f), shape, state, session, requestCamera, false, rotateScreen) { fullscreen = true }
                     QuickSettings(state) { panel = it }
                     Message(state, session)
                     Actions(state, session, record, openRecent, Modifier.fillMaxWidth())
@@ -143,7 +157,7 @@ internal fun CameraScreen(state: SessionState, session: UsbSession, requestCamer
     }
 
     LaunchedEffect(live) { if (!live) panel = null }
-    panel?.takeIf { live && !appSettings && !showUpdate }?.let { CameraSheet(it, state, session, withMicrophone) { panel = null } }
+    panel?.takeIf { live && !appSettings && !showUpdate }?.let { CameraSheet(it, state, session, withMicrophone, withCapture) { panel = null } }
     if (appSettings && !showUpdate) {
         AppSettings(idle, orientation, changeOrientation, update, automatic, updates::automatic,
             updates::checkNow, { updateDialog = true }) {
@@ -158,15 +172,16 @@ internal fun CameraScreen(state: SessionState, session: UsbSession, requestCamer
 }
 
 @Composable
-private fun Header(state: SessionState, session: UsbSession, compact: Boolean, openAppSettings: () -> Unit) {
+private fun Header(state: SessionState, session: UsbSession, compact: Boolean, onRotate: () -> Unit, openAppSettings: () -> Unit) {
     var chooseCamera by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().height(if (compact) 50.dp else 60.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(Modifier.size(if (compact) 36.dp else 43.dp).clip(RoundedCornerShape(13.dp))
             .background(colorResource(R.color.brand_background)), contentAlignment = Alignment.Center) {
             Icon(painterResource(R.drawable.ic_usbcam), contentDescription = null,
                 tint = Color.Unspecified, modifier = Modifier.fillMaxSize())
         }
+        Spacer(Modifier.width(4.dp))
         Column(Modifier.weight(1f)) {
             Text(stringResource(R.string.app_name), style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.SemiBold)
@@ -189,8 +204,12 @@ private fun Header(state: SessionState, session: UsbSession, compact: Boolean, o
                 }
             }
         }
-        val settingsDescription = stringResource(R.string.app_settings)
         val iconColor = MaterialTheme.colorScheme.onSurfaceVariant
+        val rotateDescription = stringResource(R.string.rotate_screen)
+        IconButton(onClick = onRotate, modifier = Modifier.semantics { contentDescription = rotateDescription }) {
+            RotateGlyph(iconColor, Modifier.size(21.dp))
+        }
+        val settingsDescription = stringResource(R.string.app_settings)
         IconButton(onClick = openAppSettings, modifier = Modifier.semantics { contentDescription = settingsDescription }) {
             Canvas(Modifier.size(21.dp)) {
                 val radius = size.minDimension / 2
@@ -212,8 +231,40 @@ private fun Header(state: SessionState, session: UsbSession, compact: Boolean, o
 }
 
 @Composable
+private fun RotateGlyph(color: Color, modifier: Modifier) {
+    Canvas(modifier) {
+        val stroke = 1.65.dp.toPx()
+        val rectW = size.width * 0.42f
+        val rectH = size.height * 0.56f
+        val left = (size.width - rectW) / 2f
+        val top = (size.height - rectH) / 2f
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(left, top),
+            size = Size(rectW, rectH),
+            cornerRadius = CornerRadius(2.5.dp.toPx()),
+            style = Stroke(stroke),
+        )
+        drawArc(
+            color = color,
+            startAngle = -55f,
+            sweepAngle = 245f,
+            useCenter = false,
+            topLeft = Offset(stroke, stroke),
+            size = Size(size.width - 2 * stroke, size.height - 2 * stroke),
+            style = Stroke(stroke, cap = StrokeCap.Round),
+        )
+        val ax = size.width * 0.72f
+        val ay = size.height * 0.14f
+        val tip = size.minDimension * 0.16f
+        drawLine(color, Offset(ax, ay), Offset(ax - tip, ay + tip * 0.2f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(ax, ay), Offset(ax - tip * 0.25f, ay - tip * 0.9f), stroke, StrokeCap.Round)
+    }
+}
+
+@Composable
 private fun CameraPreview(modifier: Modifier, shape: RoundedCornerShape, state: SessionState, session: UsbSession,
-    requestCamera: () -> Unit, fullscreenToggle: () -> Unit) {
+    requestCamera: () -> Unit, fullscreen: Boolean, onRotate: () -> Unit, fullscreenToggle: () -> Unit) {
     Box(modifier.clip(shape).background(Color(0xFF080B0D))) {
         AndroidView(factory = { context ->
             TextureView(context).apply {
@@ -234,46 +285,80 @@ private fun CameraPreview(modifier: Modifier, shape: RoundedCornerShape, state: 
         if (state.connection != Connection.LIVE) {
             Waiting(state, session, requestCamera, Modifier.align(Alignment.Center))
         } else {
-            val recording = state.recordingSince
-            Surface(Modifier.align(Alignment.TopStart).padding(12.dp), color = Color(0xCA152024), shape = CircleShape) {
+            val badge = state.captureBadge()
+            val pulsing = badge == CaptureBadge.REC || badge == CaptureBadge.STREAM_LIVE
+            val dotAlpha = if (pulsing) {
+                val transition = rememberInfiniteTransition(label = "status_dot")
+                val animated by transition.animateFloat(
+                    initialValue = 1f,
+                    targetValue = 0.35f,
+                    animationSpec = infiniteRepeatable(tween(750), RepeatMode.Reverse),
+                    label = "status_dot_alpha",
+                )
+                animated
+            } else 1f
+            val pillColor = when (badge) {
+                CaptureBadge.REC, CaptureBadge.STREAM_LIVE -> Color(0xD9381216)
+                CaptureBadge.STREAM_CONNECTING, CaptureBadge.STREAM_RECONNECTING, CaptureBadge.SAVING -> Color(0xD9332610)
+                CaptureBadge.PREVIEW -> Color(0xCA152024)
+            }
+            val dotColor = when (badge) {
+                CaptureBadge.REC, CaptureBadge.STREAM_LIVE -> RecordColor
+                CaptureBadge.STREAM_CONNECTING, CaptureBadge.STREAM_RECONNECTING, CaptureBadge.SAVING -> ConnectingColor
+                CaptureBadge.PREVIEW -> LiveColor
+            }
+            val badgeTag = when (badge) {
+                CaptureBadge.REC, CaptureBadge.SAVING -> stringResource(R.string.rec)
+                CaptureBadge.STREAM_CONNECTING, CaptureBadge.STREAM_RECONNECTING, CaptureBadge.STREAM_LIVE -> stringResource(R.string.live)
+                CaptureBadge.PREVIEW -> null
+            }
+            val detailText = when (badge) {
+                CaptureBadge.REC -> {
+                    val duration = elapsed(state.recordingSince!!)
+                    if (state.recordingHasAudio) duration else stringResource(R.string.without_audio, duration)
+                }
+                CaptureBadge.SAVING -> stringResource(R.string.saving)
+                CaptureBadge.STREAM_CONNECTING -> stringResource(R.string.stream_connecting)
+                CaptureBadge.STREAM_RECONNECTING -> stringResource(R.string.stream_reconnecting)
+                CaptureBadge.STREAM_LIVE -> {
+                    val duration = state.streamSince?.let { elapsed(it) } ?: stringResource(R.string.live)
+                    val base = if (state.streamHasAudio) duration else stringResource(R.string.without_audio, duration)
+                    val kbps = (state.streamBitrateBps / 1000L).toInt()
+                    if (kbps > 0) stringResource(R.string.stream_tile_summary, base, kbps) else base
+                }
+                CaptureBadge.PREVIEW -> stringResource(R.string.preview)
+            }
+            Surface(Modifier.align(Alignment.TopStart).padding(12.dp), color = pillColor, shape = CircleShape) {
                 Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val recording = state.recordingSince
-                    val streaming = state.streamStatus != StreamStatus.OFF
-                    val dotColor = when {
-                        recording != null || state.streamStatus == StreamStatus.LIVE -> RecordColor
-                        streaming -> ConnectingColor
-                        else -> LiveColor
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(dotColor.copy(alpha = dotAlpha)))
+                    if (badgeTag != null) {
+                        Text(badgeTag, color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        Text("·", color = Color.White.copy(alpha = 0.72f), style = MaterialTheme.typography.labelMedium)
                     }
-                    Box(Modifier.size(7.dp).clip(CircleShape).background(dotColor))
-                    val label = when {
-                        recording != null -> if (state.recordingHasAudio) elapsed(recording)
-                            else stringResource(R.string.without_audio, elapsed(recording))
-                        state.streamStatus == StreamStatus.CONNECTING -> stringResource(R.string.stream_connecting)
-                        state.streamStatus == StreamStatus.RECONNECTING -> stringResource(R.string.stream_reconnecting)
-                        state.streamStatus == StreamStatus.LIVE -> {
-                            val duration = state.streamSince?.let { elapsed(it) } ?: stringResource(R.string.live)
-                            val base = if (state.streamHasAudio) duration else stringResource(R.string.without_audio, duration)
-                            val kbps = (state.streamBitrateBps / 1000L).toInt()
-                            if (kbps > 0) stringResource(R.string.stream_tile_summary, base, kbps) else base
-                        }
-                        else -> stringResource(R.string.live)
-                    }
-                    Text(label, color = Color.White,
-                        style = MaterialTheme.typography.labelMedium)
+                    Text(detailText, color = Color.White, style = MaterialTheme.typography.labelMedium)
                 }
             }
-            val fullscreenDescription = stringResource(R.string.fullscreen)
-            IconButton(onClick = fullscreenToggle, modifier = Modifier.align(Alignment.TopEnd).padding(5.dp)
-                .semantics { contentDescription = fullscreenDescription }) {
-                Box(Modifier.size(36.dp).clip(CircleShape).background(Color(0xCA152024)), contentAlignment = Alignment.Center) {
-                    Canvas(Modifier.size(18.dp)) {
-                        val left = size.width * .15f
-                        val right = size.width * .85f
-                        val line = size.width * .23f
-                        for (x in listOf(left, right)) for (y in listOf(left, right)) {
-                            drawLine(Color.White, Offset(x, y), Offset(x + if (x == left) line else -line, y), 1.8.dp.toPx())
-                            drawLine(Color.White, Offset(x, y), Offset(x, y + if (y == left) line else -line), 1.8.dp.toPx())
+            Row(Modifier.align(Alignment.TopEnd).padding(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (fullscreen) {
+                    val rotateDescription = stringResource(R.string.rotate_screen)
+                    IconButton(onClick = onRotate, modifier = Modifier.semantics { contentDescription = rotateDescription }) {
+                        Box(Modifier.size(36.dp).clip(CircleShape).background(Color(0xCA152024)), contentAlignment = Alignment.Center) {
+                            RotateGlyph(Color.White, Modifier.size(18.dp))
+                        }
+                    }
+                }
+                val fullscreenDescription = stringResource(R.string.fullscreen)
+                IconButton(onClick = fullscreenToggle, modifier = Modifier.semantics { contentDescription = fullscreenDescription }) {
+                    Box(Modifier.size(36.dp).clip(CircleShape).background(Color(0xCA152024)), contentAlignment = Alignment.Center) {
+                        Canvas(Modifier.size(18.dp)) {
+                            val left = size.width * .15f
+                            val right = size.width * .85f
+                            val line = size.width * .23f
+                            for (x in listOf(left, right)) for (y in listOf(left, right)) {
+                                drawLine(Color.White, Offset(x, y), Offset(x + if (x == left) line else -line, y), 1.8.dp.toPx())
+                                drawLine(Color.White, Offset(x, y), Offset(x, y + if (y == left) line else -line), 1.8.dp.toPx())
+                            }
                         }
                     }
                 }
@@ -345,11 +430,16 @@ private fun QuickSettings(state: SessionState, open: (Panel) -> Unit) {
             }
             StreamStatus.CONNECTING -> stringResource(R.string.stream_connecting)
             StreamStatus.RECONNECTING -> stringResource(R.string.stream_reconnecting)
-            StreamStatus.LIVE -> stringResource(
-                R.string.stream_tile_summary,
-                state.streamSince?.let { elapsed(it) } ?: stringResource(R.string.live),
-                (state.streamBitrateBps / 1000L).toInt(),
-            )
+            StreamStatus.LIVE -> {
+                val liveTag = stringResource(R.string.live)
+                val header = stringResource(
+                    R.string.status_with_detail,
+                    liveTag,
+                    state.streamSince?.let { elapsed(it) } ?: liveTag,
+                )
+                val kbps = (state.streamBitrateBps / 1000L).toInt()
+                if (kbps > 0) stringResource(R.string.stream_tile_summary, header, kbps) else header
+            }
         }
         SettingTile(stringResource(R.string.stream), streamSummary, true, Modifier.fillMaxWidth()) { open(Panel.STREAM) }
         if ((state.options.monitor || state.recordingSince != null || state.streamStatus != StreamStatus.OFF) &&

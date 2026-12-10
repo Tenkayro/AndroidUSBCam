@@ -180,4 +180,22 @@
     <string name="stream_auth_failed">Stream-Authentifizierung fehlgeschlagen. Prüfe den Stream-Schlüssel.</string>
     <string name="stream_failed">Livestream-Verbindung fehlgeschlagen.</string>
     <string name="stream_tile_summary">%1$s · %2$d kbps</string>
+    <string name="preview">Vorschau</string>
+    <string name="rec">REC</string>
+    <string name="status_with_detail">%1$s · %2$s</string>
+    <string name="rotate_screen">Bildschirm drehen</string>
+    <string name="stream_confirm_title">Livestream starten?</string>
+    <string name="stream_confirm_body">Jetzt live gehen auf %1$s (%2$s · %3$d kbps · %4$s)?</string>
+    <string name="stream_confirm_audio_on">mit Ton</string>
+    <string name="stream_confirm_audio_off">ohne Ton</string>
+    <string name="stream_confirm_action">Jetzt live gehen</string>
+    <string name="notification_channel_name">Aufnahme &amp; Livestream</string>
+    <string name="notification_channel_description">Zeigt aktive Videoaufnahmen und Livestreams im Hintergrund an.</string>
+    <string name="notification_rec_title">REC · Aufnahme läuft</string>
+    <string name="notification_saving_title">Video wird gespeichert…</string>
+    <string name="notification_live_title">LIVE · Livestream aktiv</string>
+    <string name="notification_connecting_title">LIVE · Verbinde…</string>
+    <string name="notification_reconnecting_title">LIVE · Neu verbinden…</string>
+    <string name="notification_open_hint">Tippen, um zu USBCam zurückzukehren</string>
+    <string name="notification_stop">Stopp</string>
 </resources>
