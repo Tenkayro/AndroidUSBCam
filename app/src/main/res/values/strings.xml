@@ -143,4 +143,11 @@
     <string name="format_yuy2" translatable="false">YUY2</string>
     <string name="updates_debug_disabled">Updates are available in the release build.</string>
     <string name="updates_discard">Discard download</string>
+    <string name="reset_defaults">Reset to defaults</string>
+    <string name="reset_camera_confirm_title">Reset camera settings?</string>
+    <string name="reset_camera_confirm_body">All image, audio, resolution, and webcam controls for this camera will be reset to their default values.</string>
+    <string name="reset_app_confirm_title">Reset app settings?</string>
+    <string name="reset_app_confirm_body">Language, screen orientation, and update settings will be reset to their default values.</string>
+    <string name="reset_action">Reset</string>
+    <string name="settings_reset">Settings reset to defaults.</string>
 </resources>

@@ -394,6 +394,49 @@ internal class UsbSession(context: Context) {
         refreshAudio()
     }
 
+    fun resetSettings() = worker.post {
+        val prefs = preferences ?: return@post
+        val camera = engine ?: return@post
+        if (video != null || mutable.value.savingVideo || mutable.value.connection != Connection.LIVE) return@post
+
+        prefs.edit { clear() }
+        val defaultMode = preferredModes(choices, null).firstOrNull()
+        val resetOptions = CameraOptions(mode = (defaultMode ?: lastKnownMode)?.preferenceKey)
+        resetOptions.save(prefs)
+        mutable.update { it.copy(options = resetOptions) }
+        preview.transform(resetOptions.transform)
+        refreshAudio()
+
+        val currentControls = mutable.value.controls
+        if (currentControls.isNotEmpty()) {
+            val updatedControls = buildMap<Control, ControlValue> {
+                for (control in Control.entries) {
+                    val value = currentControls[control] ?: continue
+                    val shouldReset = when (control) {
+                        Control.FOCUS -> (get(Control.AUTO_FOCUS)?.current ?: 0) == 0
+                        Control.WHITE_BALANCE -> (get(Control.AUTO_WHITE_BALANCE)?.current ?: 0) == 0
+                        Control.EXPOSURE -> (get(Control.EXPOSURE_MODE)?.current ?: 1) in listOf(1, 4)
+                        Control.EXPOSURE_PRIORITY -> (get(Control.EXPOSURE_MODE)?.current ?: 2) in listOf(2, 8)
+                        else -> true
+                    }
+                    val next = if (shouldReset && camera.set(control, value.default)) {
+                        camera.read(control) ?: value.copy(current = value.default)
+                    } else {
+                        camera.read(control) ?: value
+                    }
+                    put(control, next)
+                }
+            }
+            mutable.update { it.copy(controls = updatedControls) }
+        }
+
+        if (defaultMode != null && defaultMode != lastKnownMode) {
+            fallbacks = ArrayDeque(listOf(defaultMode))
+            startNextMode(lastKnownMode)
+        }
+        notify(strings.getString(R.string.settings_reset))
+    }
+
     private fun audioDevices(): Map<String, AudioDeviceInfo> {
         val devices = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
         val external = devices.filter { it.type == AudioDeviceInfo.TYPE_USB_DEVICE ||

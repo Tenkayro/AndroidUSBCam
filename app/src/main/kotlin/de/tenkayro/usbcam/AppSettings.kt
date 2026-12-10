@@ -49,6 +49,7 @@ internal fun AppSettings(canChangeDisplay: Boolean, orientation: AppOrientation,
     val chosen = AppCompatDelegate.getApplicationLocales()[0]
     var showLanguages by remember { mutableStateOf(false) }
     var showOrientations by remember { mutableStateOf(false) }
+    var confirmReset by remember { mutableStateOf(false) }
     ModalBottomSheet(onDismissRequest = close) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding()
             .padding(start = 22.dp, end = 22.dp, bottom = 22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -121,6 +122,34 @@ internal fun AppSettings(canChangeDisplay: Boolean, orientation: AppOrientation,
                         Text(stringResource(R.string.updates_check))
                     }
                 }
+            }
+            HorizontalDivider()
+            TextButton(
+                onClick = { confirmReset = true },
+                enabled = canChangeDisplay,
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.reset_defaults))
+            }
+            if (confirmReset) {
+                AlertDialog(
+                    onDismissRequest = { confirmReset = false },
+                    title = { Text(stringResource(R.string.reset_app_confirm_title)) },
+                    text = { Text(stringResource(R.string.reset_app_confirm_body)) },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            confirmReset = false
+                            AppCompatDelegate.setApplicationLocales(LocaleListCompat.getEmptyLocaleList())
+                            changeOrientation(AppOrientation.AUTOMATIC)
+                            onAutomatic(true)
+                            close()
+                        }) { Text(stringResource(R.string.reset_action)) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { confirmReset = false }) { Text(stringResource(R.string.cancel)) }
+                    },
+                )
             }
         }
     }

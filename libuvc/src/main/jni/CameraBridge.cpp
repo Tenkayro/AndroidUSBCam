@@ -100,18 +100,23 @@ bool supportsControl(uvc_device_handle_t* handle, jint id) {
 template <typename T>
 jintArray readControl(JNIEnv* env, uvc_device_handle_t* handle,
     uvc_error_t (*get)(uvc_device_handle_t*, T*, uvc_req_code), int kind = 0) {
-    T current{}, min{}, max{}, step{1};
+    T current{}, min{}, max{}, step{1}, def{};
     if (get(handle, &current, UVC_GET_CUR) != UVC_SUCCESS) return nullptr;
-    if (kind == 1) return array(env, {0, 1, 1, current});
+    if (kind == 1) {
+        if (get(handle, &def, UVC_GET_DEF) != UVC_SUCCESS || (def != 0 && def != 1)) def = current;
+        return array(env, {0, 1, 1, current, def});
+    }
     if (kind == 2) {
         T modes{};
         if (get(handle, &modes, UVC_GET_RES) != UVC_SUCCESS) return nullptr;
-        return array(env, {0, modes, 0, current});
+        if (get(handle, &def, UVC_GET_DEF) != UVC_SUCCESS || (def & modes) == 0) def = current;
+        return array(env, {0, modes, 0, current, def});
     }
     if (get(handle, &min, UVC_GET_MIN) != UVC_SUCCESS ||
         get(handle, &max, UVC_GET_MAX) != UVC_SUCCESS || min >= max) return nullptr;
     if (get(handle, &step, UVC_GET_RES) != UVC_SUCCESS || step <= 0) step = 1;
-    return array(env, {min, max, step, current});
+    if (get(handle, &def, UVC_GET_DEF) != UVC_SUCCESS || def < min || def > max) def = current;
+    return array(env, {min, max, step, current, def});
 }
 }
 

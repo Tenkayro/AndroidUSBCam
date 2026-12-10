@@ -1,6 +1,9 @@
 package de.tenkayro.usbcam
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -10,13 +13,24 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import de.tenkayro.usbcam.uvc.Control
 import de.tenkayro.usbcam.uvc.ControlValue
@@ -66,7 +80,7 @@ internal fun CameraSheet(panel: Panel, state: SessionState, session: UsbSession,
                         }
                     }
                 Panel.AUDIO -> AudioSettings(state, session, canChange, withMicrophone)
-                Panel.SETTINGS -> ImageSettings(state, session, mode, canChange)
+                Panel.SETTINGS -> ImageSettings(state, session, mode, canChange, close)
             }
         }
     }
@@ -101,8 +115,9 @@ private fun AudioSettings(state: SessionState, session: UsbSession, canChange: B
 }
 
 @Composable
-private fun ImageSettings(state: SessionState, session: UsbSession, mode: StreamMode, canChange: Boolean) {
+private fun ImageSettings(state: SessionState, session: UsbSession, mode: StreamMode, canChange: Boolean, close: () -> Unit) {
     val context = LocalContext.current
+    var confirmReset by remember { mutableStateOf(false) }
     SwitchRow(stringResource(R.string.mirror_image), state.options.transform.mirror, canChange) { value ->
         session.options { it.copy(transform = it.transform.copy(mirror = value)) }
     }
@@ -129,6 +144,32 @@ private fun ImageSettings(state: SessionState, session: UsbSession, mode: Stream
         state.controls.forEach { (control, value) ->
             WebcamControl(control, value, state.controls) { session.control(control, it) }
         }
+    }
+    HorizontalDivider(Modifier.padding(vertical = 9.dp))
+    TextButton(
+        onClick = { confirmReset = true },
+        enabled = canChange,
+        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(stringResource(R.string.reset_defaults))
+    }
+    if (confirmReset) {
+        AlertDialog(
+            onDismissRequest = { confirmReset = false },
+            title = { Text(stringResource(R.string.reset_camera_confirm_title)) },
+            text = { Text(stringResource(R.string.reset_camera_confirm_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmReset = false
+                    session.resetSettings()
+                    close()
+                }) { Text(stringResource(R.string.reset_action)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmReset = false }) { Text(stringResource(R.string.cancel)) }
+            },
+        )
     }
 }
 
@@ -219,12 +260,131 @@ private fun SwitchRow(label: String, value: Boolean, enabled: Boolean, detail: S
 @Composable
 private fun FloatSetting(label: String, value: Float, range: ClosedFloatingPointRange<Float>, display: (Float) -> String,
     enabled: Boolean = true, change: (Float) -> Unit) {
-    var dragged by remember(value) { mutableFloatStateOf(value) }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label, style = MaterialTheme.typography.bodyMedium)
-        Text(display(dragged), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    var dragged by remember(value) { mutableFloatStateOf(value.coerceIn(range)) }
+    var activeDrag by remember { mutableStateOf(false) }
+    val currentOnChange by rememberUpdatedState(change)
+    val currentRange by rememberUpdatedState(range)
+    val layoutDirection = LocalLayoutDirection.current
+    val thumbRadiusPx = with(LocalDensity.current) { 9.dp.toPx() }
+    val colors = MaterialTheme.colorScheme
+    val activeTrackColor = if (enabled) colors.primary else colors.onSurface.copy(alpha = 0.38f)
+    val inactiveTrackColor = if (enabled) colors.secondaryContainer else colors.onSurface.copy(alpha = 0.12f)
+    val thumbColor = if (enabled) colors.primary else colors.onSurface.copy(alpha = 0.38f)
+    val formatted = display(dragged)
+
+    Column(
+        Modifier.fillMaxWidth().semantics(mergeDescendants = true) {
+            contentDescription = label
+            stateDescription = formatted
+            progressBarRangeInfo = ProgressBarRangeInfo(dragged.coerceIn(range), range)
+            if (enabled) {
+                setProgress { target ->
+                    val clamped = target.coerceIn(range)
+                    dragged = clamped
+                    currentOnChange(clamped)
+                    true
+                }
+            }
+        }
+    ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, style = MaterialTheme.typography.bodyMedium)
+            Text(formatted, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+        }
+        Canvas(
+            Modifier.fillMaxWidth().height(44.dp)
+                .pointerInput(enabled, range, layoutDirection, thumbRadiusPx) {
+                    if (!enabled) return@pointerInput
+                    awaitEachGesture {
+                        try {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val slop = viewConfiguration.touchSlop
+                            var totalDx = 0f
+                            var totalDy = 0f
+                            var dragging = false
+                            var lastX = down.position.x
+                            var committed = dragged
+
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!pointer.pressed) {
+                                    if (dragging) currentOnChange(committed)
+                                    break
+                                }
+                                val delta = pointer.positionChange()
+                                if (!dragging) {
+                                    totalDx += delta.x
+                                    totalDy += delta.y
+                                    val absDx = abs(totalDx)
+                                    val absDy = abs(totalDy)
+                                    if (absDy > slop && absDy >= absDx) break
+                                    if (absDx > slop && absDx > absDy * 1.25f) {
+                                        dragging = true
+                                        activeDrag = true
+                                        pointer.consume()
+                                        lastX = pointer.position.x
+                                        committed = sliderValueForX(
+                                            lastX,
+                                            size.width.toFloat(),
+                                            thumbRadiusPx,
+                                            layoutDirection,
+                                            currentRange,
+                                        )
+                                        dragged = committed
+                                    }
+                                } else {
+                                    pointer.consume()
+                                    if (pointer.position.x != lastX) {
+                                        lastX = pointer.position.x
+                                        committed = sliderValueForX(
+                                            lastX,
+                                            size.width.toFloat(),
+                                            thumbRadiusPx,
+                                            layoutDirection,
+                                            currentRange,
+                                        )
+                                        dragged = committed
+                                    }
+                                }
+                            }
+                        } finally {
+                            activeDrag = false
+                        }
+                    }
+                }
+        ) {
+            val span = range.endInclusive - range.start
+            val fraction = if (span > 0f) ((dragged - range.start) / span).coerceIn(0f, 1f) else 0f
+            val visualFraction = if (layoutDirection == LayoutDirection.Rtl) 1f - fraction else fraction
+            val trackStart = thumbRadiusPx
+            val trackEnd = (size.width - thumbRadiusPx).coerceAtLeast(trackStart + 1f)
+            val thumbX = trackStart + visualFraction * (trackEnd - trackStart)
+            val centerY = size.height / 2f
+            val stroke = 4.dp.toPx()
+
+            drawLine(inactiveTrackColor, Offset(trackStart, centerY), Offset(trackEnd, centerY), stroke, StrokeCap.Round)
+            val activeStart = if (layoutDirection == LayoutDirection.Rtl) thumbX else trackStart
+            val activeEnd = if (layoutDirection == LayoutDirection.Rtl) trackEnd else thumbX
+            drawLine(activeTrackColor, Offset(activeStart, centerY), Offset(activeEnd, centerY), stroke, StrokeCap.Round)
+            if (activeDrag) {
+                drawCircle(thumbColor.copy(alpha = 0.16f), 18.dp.toPx(), Offset(thumbX, centerY))
+            }
+            drawCircle(thumbColor, thumbRadiusPx, Offset(thumbX, centerY))
+        }
     }
-    Slider(value = dragged.coerceIn(range), onValueChange = { dragged = it },
-        onValueChangeFinished = { change(dragged) }, enabled = enabled, valueRange = range,
-        modifier = Modifier.semantics { contentDescription = label })
+}
+
+private fun sliderValueForX(
+    pointerX: Float,
+    width: Float,
+    thumbRadiusPx: Float,
+    layoutDirection: LayoutDirection,
+    range: ClosedFloatingPointRange<Float>,
+): Float {
+    val trackStart = thumbRadiusPx
+    val trackEnd = (width - thumbRadiusPx).coerceAtLeast(trackStart + 1f)
+    val rawFraction = ((pointerX - trackStart) / (trackEnd - trackStart)).coerceIn(0f, 1f)
+    val fraction = if (layoutDirection == LayoutDirection.Rtl) 1f - rawFraction else rawFraction
+    return (range.start + fraction * (range.endInclusive - range.start)).coerceIn(range)
 }

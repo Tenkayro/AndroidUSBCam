@@ -141,4 +141,11 @@
     <string name="cancel">Abbrechen</string>
     <string name="updates_debug_disabled">Updates sind im Release-Build verfügbar.</string>
     <string name="updates_discard">Download verwerfen</string>
+    <string name="reset_defaults">Auf Standard zurücksetzen</string>
+    <string name="reset_camera_confirm_title">Kameraeinstellungen zurücksetzen?</string>
+    <string name="reset_camera_confirm_body">Alle Bild-, Ton-, Auflösungs- und Webcam-Einstellungen für diese Kamera werden auf die Standardwerte zurückgesetzt.</string>
+    <string name="reset_app_confirm_title">App-Einstellungen zurücksetzen?</string>
+    <string name="reset_app_confirm_body">Sprache, Bildschirmausrichtung und Update-Einstellungen werden auf die Standardwerte zurückgesetzt.</string>
+    <string name="reset_action">Zurücksetzen</string>
+    <string name="settings_reset">Einstellungen auf Standard zurückgesetzt.</string>
 </resources>

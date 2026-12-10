@@ -17,7 +17,7 @@ enum class Control {
     AUTO_WHITE_BALANCE, WHITE_BALANCE
 }
 
-data class ControlValue(val min: Int, val max: Int, val step: Int, val current: Int)
+data class ControlValue(val min: Int, val max: Int, val step: Int, val current: Int, val default: Int = current)
 
 class NativeCamera(device: UsbDevice, private val connection: UsbDeviceConnection) : AutoCloseable {
     private var handle = 0L
@@ -46,8 +46,8 @@ class NativeCamera(device: UsbDevice, private val connection: UsbDeviceConnectio
 
     fun stop() = end(handle)
 
-    fun read(control: Control): ControlValue? = control(handle, control.ordinal)?.let {
-        ControlValue(it[0], it[1], it[2], it[3])
+    fun read(control: Control): ControlValue? = control(handle, control.ordinal)?.let { values ->
+        ControlValue(values[0], values[1], values[2], values[3], values.getOrElse(4) { values[3] })
     }
 
     fun set(control: Control, value: Int): Boolean = writeControl(handle, control.ordinal, value) == 0
