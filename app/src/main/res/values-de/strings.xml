@@ -198,4 +198,6 @@
     <string name="notification_reconnecting_title">LIVE · Neu verbinden…</string>
     <string name="notification_open_hint">Tippen, um zu USBCam zurückzukehren</string>
     <string name="notification_stop">Stopp</string>
+    <string name="notification_audio_on">Mit Ton</string>
+    <string name="notification_audio_off">Ohne Ton</string>
 </resources>

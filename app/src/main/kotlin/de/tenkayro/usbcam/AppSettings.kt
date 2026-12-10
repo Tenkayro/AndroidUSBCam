@@ -57,7 +57,8 @@ internal fun AppSettings(canChangeDisplay: Boolean, orientation: AppOrientation,
     var showLanguages by remember { mutableStateOf(false) }
     var showOrientations by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf(false) }
-    ModalBottomSheet(onDismissRequest = close) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = close, sheetState = sheetState) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding()
             .padding(start = 22.dp, end = 22.dp, bottom = 22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(stringResource(R.string.app_settings), style = MaterialTheme.typography.titleLarge)
@@ -84,7 +85,7 @@ internal fun AppSettings(canChangeDisplay: Boolean, orientation: AppOrientation,
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.app_orientation), Modifier.weight(1f))
                 Box {
-                    TextButton(onClick = { showOrientations = true }, enabled = canChangeDisplay) {
+                    TextButton(onClick = { showOrientations = true }) {
                         Text(stringResource(orientation.label))
                     }
                     DropdownMenu(expanded = showOrientations, onDismissRequest = { showOrientations = false }) {

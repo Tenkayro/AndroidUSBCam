@@ -203,13 +203,13 @@ class CaptureService : Service() {
         val text = when (badge) {
             CaptureBadge.REC -> {
                 val audio = strings.getString(
-                    if (state.recordingHasAudio) R.string.stream_confirm_audio_on else R.string.stream_confirm_audio_off
+                    if (state.recordingHasAudio) R.string.notification_audio_on else R.string.notification_audio_off
                 )
                 strings.getString(R.string.status_with_detail, audio, openHint)
             }
             CaptureBadge.STREAM_LIVE -> {
                 val audio = strings.getString(
-                    if (state.streamHasAudio) R.string.stream_confirm_audio_on else R.string.stream_confirm_audio_off
+                    if (state.streamHasAudio) R.string.notification_audio_on else R.string.notification_audio_off
                 )
                 val kbps = (state.streamBitrateBps / 1000L).toInt()
                 if (kbps > 0) {

@@ -171,7 +171,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun installUpdate() {
-        if (openingInstaller || session.state.value.recordingSince != null || session.state.value.savingVideo) return
+        if (openingInstaller || session.state.value.isCaptureActive()) return
         if (!packageManager.canRequestPackageInstalls()) {
             try {
                 installPermission.launch(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.fromParts("package", packageName, null)))
@@ -184,7 +184,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             try {
                 val apk = updates.verifiedApk() ?: return@launch
-                if (!foreground || session.state.value.recordingSince != null) return@launch
+                if (!foreground || session.state.value.isCaptureActive()) return@launch
                 val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.updates", apk)
                 startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive").apply {
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

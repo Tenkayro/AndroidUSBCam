@@ -52,8 +52,9 @@ internal fun CameraSheet(panel: Panel, state: SessionState, session: UsbSession,
     LaunchedEffect(panel) {
         if (panel == Panel.AUDIO) session.refreshAudioDevices()
     }
-    ModalBottomSheet(onDismissRequest = close) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = close, sheetState = sheetState) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().imePadding()
             .padding(start = 22.dp, end = 22.dp, bottom = 22.dp)) {
             Text(when (panel) {
                 Panel.RESOLUTION -> stringResource(R.string.resolution)
@@ -110,14 +111,26 @@ private fun StreamSettings(
     val canToggleStream = state.recordingSince == null && !state.savingVideo
     var showKey by remember { mutableStateOf(false) }
     var confirmGoLive by remember { mutableStateOf(false) }
+    var serverUrl by remember { mutableStateOf(config.serverUrl) }
+    var streamKey by remember { mutableStateOf(config.streamKey) }
+    var validationError by remember { mutableStateOf<String?>(null) }
     val wantsAudio = config.includeAudio && !state.options.muted && state.audioSource != null
 
+    LaunchedEffect(config.serverUrl) {
+        if (serverUrl != config.serverUrl) serverUrl = config.serverUrl
+    }
+    LaunchedEffect(config.streamKey) {
+        if (streamKey != config.streamKey) streamKey = config.streamKey
+    }
+
+    val invalidUrlMessage = stringResource(R.string.stream_url_invalid)
     val startOrStop: () -> Unit = {
         if (streaming) {
             session.toggleStream()
-        } else if (buildStreamUrl(config.serverUrl, config.streamKey) == null) {
-            session.toggleStream()
+        } else if (buildStreamUrl(serverUrl, streamKey) == null) {
+            validationError = invalidUrlMessage
         } else {
+            validationError = null
             confirmGoLive = true
         }
     }
@@ -147,7 +160,7 @@ private fun StreamSettings(
         onClick = startOrStop,
         enabled = canToggleStream,
         colors = if (streaming) ButtonDefaults.buttonColors(
-            containerColor = Color(0xFFFF737C),
+            containerColor = RecordColor,
             contentColor = Color(0xFF321014),
         ) else ButtonDefaults.buttonColors(),
         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
@@ -155,11 +168,29 @@ private fun StreamSettings(
         Text(stringResource(if (streaming) R.string.stream_stop else R.string.stream_start))
     }
 
+    if (validationError != null) {
+        Text(
+            validationError!!,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+    }
+
     if (streaming) {
         val statusText = when (state.streamStatus) {
             StreamStatus.CONNECTING -> stringResource(R.string.stream_connecting)
             StreamStatus.RECONNECTING -> stringResource(R.string.stream_reconnecting)
-            StreamStatus.LIVE -> stringResource(R.string.stream_kbps_value, (state.streamBitrateBps / 1000L).toInt())
+            StreamStatus.LIVE -> {
+                val liveTag = stringResource(R.string.live)
+                val header = stringResource(
+                    R.string.status_with_detail,
+                    liveTag,
+                    state.streamSince?.let { elapsed(it) } ?: liveTag,
+                )
+                val kbps = (state.streamBitrateBps / 1000L).toInt()
+                if (kbps > 0) stringResource(R.string.stream_tile_summary, header, kbps) else header
+            }
             StreamStatus.OFF -> ""
         }
         Text(
@@ -176,33 +207,43 @@ private fun StreamSettings(
         enabled = canChange,
         options = StreamPreset.entries.map { it to stringResource(presetLabelRes(it)) },
     ) { preset ->
-        session.streamConfig { current ->
-            val nextUrl = when {
-                preset != StreamPreset.CUSTOM -> preset.defaultUrl
-                current.serverUrl == StreamPreset.TWITCH.defaultUrl ||
-                    current.serverUrl == StreamPreset.YOUTUBE.defaultUrl -> ""
-                else -> current.serverUrl
-            }
-            current.copy(preset = preset, serverUrl = nextUrl)
+        val nextUrl = when {
+            preset != StreamPreset.CUSTOM -> preset.defaultUrl
+            serverUrl == StreamPreset.TWITCH.defaultUrl ||
+                serverUrl == StreamPreset.YOUTUBE.defaultUrl -> ""
+            else -> serverUrl
         }
+        serverUrl = nextUrl
+        validationError = null
+        session.streamConfig { current -> current.copy(preset = preset, serverUrl = nextUrl) }
     }
 
     OutlinedTextField(
-        value = config.serverUrl,
-        onValueChange = { url -> session.streamConfig { it.copy(serverUrl = url) } },
+        value = serverUrl,
+        onValueChange = { url ->
+            serverUrl = url
+            validationError = null
+            session.streamConfig { it.copy(serverUrl = url) }
+        },
         label = { Text(stringResource(R.string.stream_server_url)) },
         enabled = canChange,
         singleLine = true,
+        isError = validationError != null,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
     )
 
     OutlinedTextField(
-        value = config.streamKey,
-        onValueChange = { key -> session.streamConfig { it.copy(streamKey = key) } },
+        value = streamKey,
+        onValueChange = { key ->
+            streamKey = key
+            validationError = null
+            session.streamConfig { it.copy(streamKey = key) }
+        },
         label = { Text(stringResource(R.string.stream_key)) },
         enabled = canChange,
         singleLine = true,
+        isError = validationError != null,
         visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
         trailingIcon = {
             TextButton(onClick = { showKey = !showKey }) {
@@ -248,15 +289,6 @@ private fun StreamSettings(
     }
 
     DropdownSetting(
-        label = stringResource(R.string.stream_audio_bitrate),
-        currentLabel = stringResource(R.string.stream_kbps_value, config.audioBitrateKbps),
-        enabled = canChange,
-        options = StreamConfig.audioBitrateChoices.map { it to stringResource(R.string.stream_kbps_value, it) },
-    ) { kbps ->
-        session.streamConfig { it.copy(audioBitrateKbps = kbps) }
-    }
-
-    DropdownSetting(
         label = stringResource(R.string.stream_keyframe_interval),
         currentLabel = stringResource(R.string.stream_seconds_value, config.keyframeIntervalSec),
         enabled = canChange,
@@ -267,6 +299,17 @@ private fun StreamSettings(
 
     SwitchRow(stringResource(R.string.stream_include_audio), config.includeAudio, canChange) { value ->
         session.streamConfig { it.copy(includeAudio = value) }
+    }
+
+    if (config.includeAudio) {
+        DropdownSetting(
+            label = stringResource(R.string.stream_audio_bitrate),
+            currentLabel = stringResource(R.string.stream_kbps_value, config.audioBitrateKbps),
+            enabled = canChange,
+            options = StreamConfig.audioBitrateChoices.map { it to stringResource(R.string.stream_kbps_value, it) },
+        ) { kbps ->
+            session.streamConfig { it.copy(audioBitrateKbps = kbps) }
+        }
     }
 }
 
@@ -348,9 +391,16 @@ private fun AudioSettings(state: SessionState, session: UsbSession, canChange: B
             FloatSetting(stringResource(R.string.playback_volume), state.options.volume, 0f..1f,
                 { context.getString(R.string.percent_value, (it * 100).roundToInt()) }) { volume -> session.options { it.copy(volume = volume) } }
         }
-        val microphoneLevel = stringResource(R.string.microphone_level)
-        LinearProgressIndicator(progress = { state.audioLevel }, modifier = Modifier.fillMaxWidth()
-            .semantics { contentDescription = microphoneLevel })
+        if (state.options.monitor || state.recordingSince != null || state.streamStatus != StreamStatus.OFF) {
+            val microphoneLevel = stringResource(R.string.microphone_level)
+            LinearProgressIndicator(
+                progress = { state.audioLevel },
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(6.dp).clip(CircleShape)
+                    .semantics { contentDescription = microphoneLevel },
+                gapSize = 0.dp,
+                drawStopIndicator = {},
+            )
+        }
     }
 }
 
@@ -484,7 +534,7 @@ private fun Choice(label: String, selected: Boolean, enabled: Boolean, detail: S
 
 @Composable
 private fun SwitchRow(label: String, value: Boolean, enabled: Boolean, detail: String? = null, change: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Column(Modifier.weight(1f)) {
             Text(label, style = MaterialTheme.typography.bodyMedium)
