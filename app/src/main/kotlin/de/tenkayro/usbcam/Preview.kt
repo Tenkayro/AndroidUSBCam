@@ -14,6 +14,7 @@ import android.view.Surface
 import androidx.core.graphics.createBitmap
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.abs
 import kotlin.math.min
 
 internal data class ImageTransform(val rotation: Int = 0, val mirror: Boolean = false) {
@@ -349,10 +350,14 @@ internal class Preview(
             if (!hasFrame) return
             val imageWidth = if (transform.sideways) height else width
             val imageHeight = if (transform.sideways) width else height
-            val scale = min(w.toFloat() / imageWidth, h.toFloat() / imageHeight)
-            val vw = (imageWidth * scale).toInt().coerceIn(1, w)
-            val vh = (imageHeight * scale).toInt().coerceIn(1, h)
-            GLES20.glViewport((w - vw) / 2, (h - vh) / 2, vw, vh)
+            if (abs(w.toFloat() / h - imageWidth.toFloat() / imageHeight) < 0.015f) {
+                GLES20.glViewport(0, 0, w, h)
+            } else {
+                val scale = min(w.toFloat() / imageWidth, h.toFloat() / imageHeight)
+                val vw = (imageWidth * scale).toInt().coerceIn(1, w)
+                val vh = (imageHeight * scale).toInt().coerceIn(1, h)
+                GLES20.glViewport((w - vw) / 2, (h - vh) / 2, vw, vh)
+            }
             drawTexture(transform, upsideDown)
         }
 

@@ -32,6 +32,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -123,7 +124,7 @@ internal fun CameraScreen(state: SessionState, session: UsbSession, requestCamer
                     end = insets.calculateEndPadding(direction) + 12.dp,
                     bottom = insets.calculateBottomPadding() + 6.dp,
                 ), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    CameraPreview(Modifier.weight(1f).fillMaxHeight(), shape, state, session, requestCamera, false, rotateScreen) { fullscreen = true }
+                    PreviewSlot(Modifier.weight(1f).fillMaxHeight(), shape, state, session, requestCamera, rotateScreen) { fullscreen = true }
                     Column(Modifier.width(276.dp).fillMaxHeight().verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(9.dp)) {
                         Header(state, session, true, rotateScreen) { appSettings = true }
@@ -139,7 +140,7 @@ internal fun CameraScreen(state: SessionState, session: UsbSession, requestCamer
                     bottom = insets.calculateBottomPadding() + 10.dp,
                 ), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Header(state, session, false, rotateScreen) { appSettings = true }
-                    CameraPreview(Modifier.fillMaxWidth().weight(1f), shape, state, session, requestCamera, false, rotateScreen) { fullscreen = true }
+                    PreviewSlot(Modifier.fillMaxWidth().weight(1f), shape, state, session, requestCamera, rotateScreen) { fullscreen = true }
                     QuickSettings(state) { panel = it }
                     Actions(state, session, record, openRecent, fillButtons = true, modifier = Modifier.fillMaxWidth())
                 }
@@ -224,41 +225,78 @@ private fun Header(state: SessionState, session: UsbSession, compact: Boolean, o
 }
 
 @Composable
+private fun PreviewSlot(
+    modifier: Modifier,
+    shape: RoundedCornerShape,
+    state: SessionState,
+    session: UsbSession,
+    requestCamera: () -> Unit,
+    onRotate: () -> Unit,
+    fullscreenToggle: () -> Unit,
+) {
+    BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+        val mode = state.mode
+        val previewModifier = if (state.connection == Connection.LIVE && mode != null) {
+            val aspect = previewAspectRatio(mode.width, mode.height, state.options.transform.sideways)
+            val (fitW, fitH) = fitPreviewSize(maxWidth.value, maxHeight.value, aspect)
+            Modifier.size(fitW.dp, fitH.dp)
+        } else {
+            Modifier.fillMaxSize()
+        }
+        CameraPreview(previewModifier, shape, state, session, requestCamera, false, onRotate, fullscreenToggle)
+    }
+}
+
+@Composable
 private fun RotateGlyph(color: Color, modifier: Modifier) {
     Canvas(modifier) {
+        val s = size.minDimension
         val stroke = 1.65.dp.toPx()
-        val rectW = size.width * 0.40f
-        val rectH = size.height * 0.54f
         val cx = size.width / 2f
         val cy = size.height / 2f
-        drawRoundRect(
-            color = color,
-            topLeft = Offset(cx - rectW / 2f, cy - rectH / 2f),
-            size = Size(rectW, rectH),
-            cornerRadius = CornerRadius(2.5.dp.toPx()),
-            style = Stroke(stroke),
-        )
-        val r = (size.minDimension - 2f * stroke) / 2f
-        val startDeg = -55f
-        drawArc(
-            color = color,
-            startAngle = startDeg,
-            sweepAngle = 245f,
-            useCenter = false,
-            topLeft = Offset(cx - r, cy - r),
-            size = Size(2f * r, 2f * r),
-            style = Stroke(stroke, cap = StrokeCap.Round),
-        )
-        val rad = Math.toRadians(startDeg.toDouble())
-        val nx = cos(rad).toFloat()
-        val ny = sin(rad).toFloat()
-        val tx = -ny
-        val ty = nx
-        val tip = Offset(cx + r * nx, cy + r * ny)
-        val barb = size.minDimension * 0.16f
-        val spread = size.minDimension * 0.13f
-        drawLine(color, tip, Offset(tip.x - tx * barb + nx * spread, tip.y - ty * barb + ny * spread), stroke, StrokeCap.Round)
-        drawLine(color, tip, Offset(tip.x - tx * barb - nx * spread, tip.y - ty * barb - ny * spread), stroke, StrokeCap.Round)
+        rotate(-45f, pivot = Offset(cx, cy)) {
+            val pw = s * 0.36f
+            val ph = s * 0.56f
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(cx - pw / 2f, cy - ph / 2f),
+                size = Size(pw, ph),
+                cornerRadius = CornerRadius(2.2.dp.toPx()),
+                style = Stroke(stroke),
+            )
+            drawLine(
+                color = color,
+                start = Offset(cx - pw * 0.22f, cy + ph * 0.34f),
+                end = Offset(cx + pw * 0.22f, cy + ph * 0.34f),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round,
+            )
+        }
+        val r = (s - 2f * stroke) / 2f
+        val arcTopLeft = Offset(cx - r, cy - r)
+        val arcSize = Size(2f * r, 2f * r)
+        val barb = s * 0.14f
+        val spread = s * 0.11f
+        for (startDeg in floatArrayOf(-82f, 98f)) {
+            val sweep = 64f
+            drawArc(
+                color = color,
+                startAngle = startDeg,
+                sweepAngle = sweep,
+                useCenter = false,
+                topLeft = arcTopLeft,
+                size = arcSize,
+                style = Stroke(stroke, cap = StrokeCap.Round),
+            )
+            val endRad = Math.toRadians((startDeg + sweep).toDouble())
+            val nx = cos(endRad).toFloat()
+            val ny = sin(endRad).toFloat()
+            val tx = -ny
+            val ty = nx
+            val tip = Offset(cx + r * nx, cy + r * ny)
+            drawLine(color, tip, Offset(tip.x - tx * barb + nx * spread, tip.y - ty * barb + ny * spread), stroke, StrokeCap.Round)
+            drawLine(color, tip, Offset(tip.x - tx * barb - nx * spread, tip.y - ty * barb - ny * spread), stroke, StrokeCap.Round)
+        }
     }
 }
 
@@ -361,7 +399,7 @@ private fun CameraPreview(modifier: Modifier, shape: RoundedCornerShape, state: 
             val messagePadding = if (fullscreen) {
                 PaddingValues(top = 56.dp, start = 16.dp, end = 16.dp)
             } else {
-                PaddingValues(horizontal = 12.dp, vertical = 12.dp)
+                PaddingValues(horizontal = 10.dp, vertical = 10.dp)
             }
             MessageOverlay(state, session, Modifier.align(messageAlign).padding(messagePadding))
         }
@@ -603,4 +641,20 @@ internal fun fpsLabel(mode: StreamMode, locale: Locale): String {
     val rounded = mode.fps.roundToInt()
     return if (abs(mode.fps - rounded) < .02) String.format(locale, "%d", rounded)
     else String.format(locale, "%.2f", mode.fps)
+}
+
+internal fun previewAspectRatio(width: Int, height: Int, sideways: Boolean): Float {
+    if (width <= 0 || height <= 0) return 16f / 9f
+    val w = if (sideways) height else width
+    val h = if (sideways) width else height
+    return (w.toFloat() / h.toFloat()).coerceIn(0.4f, 2.5f)
+}
+
+internal fun fitPreviewSize(maxWidth: Float, maxHeight: Float, aspect: Float): Pair<Float, Float> {
+    if (maxWidth <= 0f || maxHeight <= 0f || aspect <= 0f) return 0f to 0f
+    return if (maxWidth / maxHeight >= aspect) {
+        (maxHeight * aspect) to maxHeight
+    } else {
+        maxWidth to (maxWidth / aspect)
+    }
 }

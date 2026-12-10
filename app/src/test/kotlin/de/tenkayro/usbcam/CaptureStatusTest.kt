@@ -38,4 +38,24 @@ class CaptureStatusTest {
         assertEquals(AppOrientation.LANDSCAPE, nextToggleOrientation(AppOrientation.AUTOMATIC, isCurrentlyLandscape = false))
         assertEquals(AppOrientation.PORTRAIT, nextToggleOrientation(AppOrientation.AUTOMATIC, isCurrentlyLandscape = true))
     }
+
+    @Test fun previewAspectRatioHandlesNormalAndSideways() {
+        assertEquals(16f / 9f, previewAspectRatio(1920, 1080, sideways = false), 0.001f)
+        assertEquals(9f / 16f, previewAspectRatio(1920, 1080, sideways = true), 0.001f)
+        assertEquals(4f / 3f, previewAspectRatio(640, 480, sideways = false), 0.001f)
+    }
+
+    @Test fun fitPreviewSizeRemovesLetterboxInsideViewport() {
+        val (wPortrait16x9, hPortrait16x9) = fitPreviewSize(380f, 460f, 16f / 9f)
+        assertEquals(380f, wPortrait16x9, 0.05f)
+        assertEquals(213.75f, hPortrait16x9, 0.05f)
+
+        val (wPortrait9x16, hPortrait9x16) = fitPreviewSize(380f, 460f, 9f / 16f)
+        assertEquals(258.75f, wPortrait9x16, 0.05f)
+        assertEquals(460f, hPortrait9x16, 0.05f)
+
+        val (wLandscape16x9, hLandscape16x9) = fitPreviewSize(700f, 300f, 16f / 9f)
+        assertEquals(533.33f, wLandscape16x9, 0.1f)
+        assertEquals(300f, hLandscape16x9, 0.05f)
+    }
 }
