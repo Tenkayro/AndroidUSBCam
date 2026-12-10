@@ -1,9 +1,19 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import version from "../version.json";
+import {
+  banner,
+  createWorkflow,
+  formatBytes,
+  runCommand,
+  style,
+  summary,
+  uploadReleaseAsset,
+  type StepContext,
+} from "./ui";
 
-type ReleaseTools = {
+export type ReleaseTools = {
   root: string;
   buildTools: string;
   java: string;
@@ -12,20 +22,27 @@ type ReleaseTools = {
   env: NodeJS.ProcessEnv;
   keystore: string;
   properties: string;
-  build: (destination: string) => void;
+  checkToolchain: (ctx?: StepContext) => Promise<void>;
+  build: (destination: string, ctx: StepContext) => Promise<void>;
 };
 
-function spawn(command: string[], env: NodeJS.ProcessEnv) {
-  return Bun.spawnSync(command, { env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+async function tryRun(command: string[], env: NodeJS.ProcessEnv) {
+  const proc = Bun.spawn(command, { env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const [stdout, stderr, exitCode] = await Promise.all([
+    proc.stdout ? new Response(proc.stdout).text() : Promise.resolve(""),
+    proc.stderr ? new Response(proc.stderr).text() : Promise.resolve(""),
+    proc.exited,
+  ]);
+  return { stdout, stderr, exitCode };
 }
 
-function checked(command: string[], env: NodeJS.ProcessEnv, message: string): string {
-  const result = spawn(command, env);
-  if (result.exitCode !== 0) {
-    const details = result.stderr.toString().trim();
-    throw Error(details ? message + "\n" + details : message);
-  }
-  return result.stdout.toString().trim();
+async function checked(command: string[], env: NodeJS.ProcessEnv, message: string): Promise<string> {
+  const result = await runCommand(command, {
+    env,
+    errorMessage: message,
+    streamToConsole: false,
+  });
+  return result.stdout.trim();
 }
 
 type ReleaseVersion = Pick<typeof version, "versionName" | "versionCode">;
@@ -46,63 +63,71 @@ function nextPatchVersion(current: ReleaseVersion): ReleaseVersion {
   return next;
 }
 
-function githubPreflight(env: NodeJS.ProcessEnv, tag: string) {
+async function githubPreflight(env: NodeJS.ProcessEnv, tag: string, ctx: StepContext) {
+  ctx.status("GitHub CLI prüfen");
   const gh = Bun.which("gh");
   if (!gh) throw Error("GitHub CLI (gh) wurde im PATH nicht gefunden.");
-  if (spawn([gh, "auth", "status", "--hostname", "github.com"], env).exitCode !== 0) {
+  if ((await tryRun([gh, "auth", "status", "--hostname", "github.com"], env)).exitCode !== 0) {
     throw Error("GitHub CLI ist nicht angemeldet. Führe gh auth login --hostname github.com aus.");
   }
+
   const repo = version.repository;
-  const result = spawn([gh, "repo", "view", "github.com/" + repo, "--json", "visibility,viewerPermission"], env);
-  if (result.exitCode !== 0) {
-    const details = result.stderr.toString().trim();
+  ctx.status(`Repository ${repo}`);
+  const repoResult = await tryRun([gh, "repo", "view", "github.com/" + repo, "--json", "visibility,viewerPermission"], env);
+  if (repoResult.exitCode !== 0) {
+    const details = repoResult.stderr.trim();
     throw Error("Das GitHub-Repository " + repo + " ist noch nicht verfügbar oder für dieses Konto nicht zugänglich." +
       (details ? "\n" + details : ""));
   }
-  const permissions = JSON.parse(result.stdout.toString());
+  const permissions = JSON.parse(repoResult.stdout);
   if (permissions.visibility !== "PUBLIC") throw Error("Der integrierte Updater benötigt ein öffentliches GitHub-Repository.");
   if (!["ADMIN", "MAINTAIN", "WRITE"].includes(permissions.viewerPermission)) {
     throw Error("Das GitHub-Konto hat keine Schreibberechtigung auf " + repo + ".");
   }
 
-  const tags = checked([gh, "api", "--hostname", "github.com", "--paginate",
+  ctx.status(`Tags für ${tag} prüfen`);
+  const tags = await checked([gh, "api", "--hostname", "github.com", "--paginate",
     "repos/" + repo + "/releases?per_page=100", "--jq", ".[].tag_name"], env, "GitHub-Releases konnten nicht geprüft werden.");
   if (tags.split(/\r?\n/).includes(tag)) throw Error("Für " + tag + " existiert bereits ein Release oder Entwurf.");
 
+  ctx.status("Git-Arbeitsstand prüfen");
   const git = Bun.which("git");
   if (!git) throw Error("Git wurde im PATH nicht gefunden.");
-  const commit = checked([git, "rev-parse", "--verify", "HEAD"], env, "Für einen Release muss das Projekt in Git vorliegen.");
-  checkReleaseFiles(git, env);
-  const branch = checked([git, "symbolic-ref", "--short", "HEAD"], env, "Wechsle vor dem Release auf einen Git-Branch.");
+  const commit = await checked([git, "rev-parse", "--verify", "HEAD"], env, "Für einen Release muss das Projekt in Git vorliegen.");
+  await checkReleaseFiles(git, env);
+  const branch = await checked([git, "symbolic-ref", "--short", "HEAD"], env, "Wechsle vor dem Release auf einen Git-Branch.");
   const branchRef = "refs/heads/" + branch;
-  const pushUrl = checked([git, "remote", "get-url", "--push", "origin"], env, "Git-Remote origin fehlt.");
+  const pushUrl = await checked([git, "remote", "get-url", "--push", "origin"], env, "Git-Remote origin fehlt.");
   const urls = ["https://github.com/" + repo, "git@github.com:" + repo, "ssh://git@github.com/" + repo];
   if (!urls.some(url => url.toLowerCase() === pushUrl.replace(/\/+$/, "").replace(/\.git$/i, "").toLowerCase())) {
     throw Error("Der Push-Remote origin muss auf " + repo + " zeigen.");
   }
-  const remoteCommit = checked([git, "ls-remote", "--exit-code", pushUrl, branchRef], env,
+
+  ctx.status(`Remote ${branch} synchronisieren`);
+  const remoteCommit = await checked([git, "ls-remote", "--exit-code", pushUrl, branchRef], env,
     "Der Branch " + branch + " muss auf GitHub vorhanden sein.");
   const remoteHead = remoteCommit.split("\t")[0];
   if (remoteHead !== commit &&
-      spawn([git, "merge-base", "--is-ancestor", remoteHead, commit], env).exitCode !== 0) {
+      (await tryRun([git, "merge-base", "--is-ancestor", remoteHead, commit], env)).exitCode !== 0) {
     throw Error("Der lokale Branch enthält nicht den aktuellen GitHub-Stand. Synchronisiere zuerst " + branch + ".");
   }
 
-  const ref = spawn([gh, "api", "--hostname", "github.com", "repos/" + repo + "/git/ref/tags/" + tag], env);
+  const ref = await tryRun([gh, "api", "--hostname", "github.com", "repos/" + repo + "/git/ref/tags/" + tag], env);
   if (ref.exitCode === 0) throw Error("Das Git-Tag " + tag + " existiert bereits. Prüfe den Tag oder erhöhe die Version.");
-  if (!/HTTP 404/.test(ref.stderr.toString())) {
-    throw Error("Das Git-Tag konnte nicht zuverlässig geprüft werden. " + ref.stderr.toString().trim());
+  if (!/HTTP 404/.test(ref.stderr)) {
+    throw Error("Das Git-Tag konnte nicht zuverlässig geprüft werden. " + ref.stderr.trim());
   }
+  ctx.note(`${branch} · ${commit.slice(0, 7)}`);
   return { gh, repo, git, commit, branchRef, pushUrl };
 }
 
-function checkReleaseFiles(git: string, env: NodeJS.ProcessEnv) {
-  const ignoredFiles = checked([git, "ls-files", "--cached", "--ignored", "--exclude-standard"],
+async function checkReleaseFiles(git: string, env: NodeJS.ProcessEnv) {
+  const ignoredFiles = await checked([git, "ls-files", "--cached", "--ignored", "--exclude-standard"],
     env, "Git-Ignore-Regeln konnten nicht geprüft werden.");
   if (ignoredFiles) {
     throw Error("Git verfolgt Dateien, die laut Ignore-Regeln lokal bleiben sollen. Prüfe git ls-files -ci --exclude-standard.");
   }
-  const credentials = checked([git, "ls-files", "--cached", "--others", "--exclude-standard", "--",
+  const credentials = await checked([git, "ls-files", "--cached", "--others", "--exclude-standard", "--",
     ".dev/signing", ".env", ".env.*", "*/.env", "*/.env.*",
     "*.p12", "*.pfx", "*.pkcs12", "*.pk8", "*.jks", "*.keystore", "*.pem", "*.key",
     "release.properties", "signing.properties", "keystore.properties", "key.properties"],
@@ -110,8 +135,9 @@ function checkReleaseFiles(git: string, env: NodeJS.ProcessEnv) {
   if (credentials) throw Error("Der Release enthält lokale Zugangsdaten oder Schlüsseldateien.");
 }
 
-function verifyApk(tools: ReleaseTools, apk: string, expectedVersion: ReleaseVersion) {
-  const badging = checked([join(tools.buildTools, tools.executable("aapt2")), "dump", "badging", apk],
+async function verifyApk(tools: ReleaseTools, apk: string, expectedVersion: ReleaseVersion, ctx: StepContext) {
+  ctx.status("Paket-Metadaten");
+  const badging = await checked([join(tools.buildTools, tools.executable("aapt2")), "dump", "badging", apk],
     tools.env, "APK-Metadaten konnten nicht gelesen werden.");
   const actual = badging.match(/^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'/m);
   const expectedPackage = version.applicationId + " " + expectedVersion.versionName + " (" + expectedVersion.versionCode + ")";
@@ -121,113 +147,236 @@ function verifyApk(tools: ReleaseTools, apk: string, expectedVersion: ReleaseVer
     throw Error("APK erwartet " + expectedPackage + ", gefunden " + actualPackage + ".");
   }
 
-  checked([join(tools.buildTools, tools.executable("zipalign")), "-c", "-P", "16", "4", apk],
+  ctx.status("16-KB-Alignment");
+  await checked([join(tools.buildTools, tools.executable("zipalign")), "-c", "-P", "16", "4", apk],
     tools.env, "APK ist nicht korrekt ausgerichtet.");
-  const signature = checked([tools.java, "-jar", join(tools.buildTools, "lib", "apksigner.jar"),
+
+  ctx.status("APK-Signatur");
+  const signature = await checked([tools.java, "-jar", join(tools.buildTools, "lib", "apksigner.jar"),
     "verify", "--print-certs", apk], tools.env, "Die APK-Signatur konnte nicht verifiziert werden.");
+
+  ctx.status("Signatur-Zertifikat");
   const password = readFileSync(tools.properties, "utf8").match(/^password=(\S+)\s*$/m)?.[1];
   if (!password) throw Error("Das Passwort für den Release-Schlüssel fehlt in release.properties.");
-  const cert = spawn([tools.keytool, "-exportcert", "-keystore", tools.keystore, "-alias", "usbcam",
-    "-storepass:env", "USBCAM_KEY_PASSWORD"], { ...tools.env, USBCAM_KEY_PASSWORD: password });
-  if (cert.exitCode !== 0) throw Error("Das Zertifikat des gespeicherten Release-Schlüssels konnte nicht gelesen werden.");
-  const expected = createHash("sha256").update(cert.stdout).digest("hex");
+  const proc = Bun.spawn([tools.keytool, "-exportcert", "-keystore", tools.keystore, "-alias", "usbcam",
+    "-storepass:env", "USBCAM_KEY_PASSWORD"], {
+    env: { ...tools.env, USBCAM_KEY_PASSWORD: password },
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [certBuf, exitCode] = await Promise.all([
+    proc.stdout ? new Response(proc.stdout).arrayBuffer() : Promise.resolve(new ArrayBuffer(0)),
+    proc.exited,
+  ]);
+  if (exitCode !== 0) throw Error("Das Zertifikat des gespeicherten Release-Schlüssels konnte nicht gelesen werden.");
+  const expected = createHash("sha256").update(new Uint8Array(certBuf)).digest("hex");
   const signers = [...signature.matchAll(/certificate SHA-256 digest: ([0-9a-f]{64})/gi)].map(match => match[1].toLowerCase());
   if (signers.length === 0 || signers.some(signer => signer !== expected)) {
     throw Error("Die APK wurde nicht mit dem lokalen USBCam-Release-Schlüssel signiert.");
   }
+  ctx.note("16-KB + Signatur OK");
 }
 
-export function release(tools: ReleaseTools, verifyOnly: boolean) {
+async function snapshotRelease(git: string, env: NodeJS.ProcessEnv) {
+  await checkReleaseFiles(git, env);
+  await checked([git, "add", "--all"], env, "Projektänderungen konnten nicht für den Release vorgemerkt werden.");
+  await checkReleaseFiles(git, env);
+  return await checked([git, "write-tree"], env, "Release-Arbeitsstand konnte nicht festgehalten werden.");
+}
+
+export async function release(tools: ReleaseTools, verifyOnly: boolean) {
   checkReleaseConfig(version);
   const expectedVersion = verifyOnly ? version : nextPatchVersion(version);
   const tag = "v" + expectedVersion.versionName;
   const env = { ...tools.env, GH_PROMPT_DISABLED: "1", GIT_TERMINAL_PROMPT: "0" };
-  if (!existsSync(tools.keystore) || !existsSync(tools.properties)) {
-    throw Error("Der lokale Release-Schlüssel fehlt. Stelle .dev/signing wieder her oder verwende bei der Ersteinrichtung bun run setup.");
-  }
+
+  banner(
+    verifyOnly ? "USBCam Release-Prüfung" : "USBCam Release",
+    `${tag} (Code ${expectedVersion.versionCode})`,
+  );
+
+  const workflow = createWorkflow(verifyOnly ? 4 : 8);
   const versionFile = join(tools.root, "version.json");
   const original = readFileSync(versionFile, "utf8");
-  const publish = verifyOnly ? null : githubPreflight(env, tag);
   const bumped = JSON.stringify({ ...version, ...expectedVersion }, null, 2) + "\n";
   const apk = join(tools.root, ".dev", "build", version.asset);
   const checksum = apk + ".sha256";
   const stagedApk = join(tools.root, ".dev", "build", ".release-" + process.pid + ".apk");
-  let releaseCommit: string | undefined;
-  let wroteVersion = false;
   const indexDir = join(tools.root, ".dev", "cache");
   const indexFile = join(indexDir, "release-index-" + process.pid);
   const snapshotEnv = { ...env, GIT_INDEX_FILE: indexFile };
+
+  let publish: Awaited<ReturnType<typeof githubPreflight>> | null = null;
+  let releaseCommit: string | undefined;
+  let wroteVersion = false;
   let originalTree: string | undefined;
   let releaseTree: string | undefined;
   let stagedRelease = false;
+
   try {
-    if (publish) {
-      if (readFileSync(versionFile, "utf8") !== original) throw Error("version.json wurde während der Vorprüfung geändert.");
-      writeFileSync(versionFile, bumped);
-      wroteVersion = true;
-      console.log("Release " + tag + " mit versionCode " + expectedVersion.versionCode);
-      mkdirSync(indexDir, { recursive: true });
-      originalTree = checked([publish.git, "write-tree"], env, "Der Git-Index konnte nicht gelesen werden.");
-      checked([publish.git, "read-tree", originalTree], snapshotEnv, "Temporärer Git-Index konnte nicht vorbereitet werden.");
-      releaseTree = snapshotRelease(publish.git, snapshotEnv);
+    if (!verifyOnly) {
+      publish = await workflow.step("Git & GitHub prüfen", ctx => githubPreflight(env, tag, ctx));
     }
-    tools.build(stagedApk);
-    verifyApk(tools, stagedApk, expectedVersion);
-    const hash = createHash("sha256").update(readFileSync(stagedApk)).digest("hex");
+
+    await workflow.step("Toolchain & Schlüssel prüfen", async ctx => {
+      await tools.checkToolchain(ctx);
+      if (!existsSync(tools.keystore) || !existsSync(tools.properties)) {
+        throw Error("Der lokale Release-Schlüssel fehlt. Stelle .dev/signing wieder her oder verwende bei der Ersteinrichtung bun run setup.");
+      }
+      ctx.note("Bereit");
+    });
+
+    if (publish) {
+      const pub = publish;
+      await workflow.step("Version aktualisieren & Arbeitsstand sichern", async ctx => {
+        if (readFileSync(versionFile, "utf8") !== original) throw Error("version.json wurde während der Vorprüfung geändert.");
+        writeFileSync(versionFile, bumped);
+        wroteVersion = true;
+        mkdirSync(indexDir, { recursive: true });
+        originalTree = await checked([pub.git, "write-tree"], env, "Der Git-Index konnte nicht gelesen werden.");
+        await checked([pub.git, "read-tree", originalTree], snapshotEnv, "Temporärer Git-Index konnte nicht vorbereitet werden.");
+        releaseTree = await snapshotRelease(pub.git, snapshotEnv);
+        ctx.note(tag);
+      });
+    }
+
+    await workflow.step("Release-APK bauen", async ctx => {
+      await tools.build(stagedApk, ctx);
+      const size = formatBytes(statSync(stagedApk).size);
+      ctx.note(size);
+    });
+
+    await workflow.step("APK, Alignment & Signatur prüfen", ctx => verifyApk(tools, stagedApk, expectedVersion, ctx));
 
     if (publish && originalTree && releaseTree) {
-      const { git, commit, branchRef, pushUrl } = publish;
-      if (checked([git, "symbolic-ref", "HEAD"], env, "Git-Branch konnte nicht geprüft werden.") !== branchRef ||
-          checked([git, "rev-parse", "HEAD"], env, "Git-Commit konnte nicht geprüft werden.") !== commit ||
-          checked([git, "write-tree"], env, "Git-Index konnte nicht geprüft werden.") !== originalTree ||
-          snapshotRelease(git, snapshotEnv) !== releaseTree) {
-        throw Error("Der Git-Arbeitsstand hat sich während des Builds geändert.");
-      }
-      checked([git, "read-tree", releaseTree], env, "Release-Änderungen konnten nicht in den Git-Index übernommen werden.");
-      stagedRelease = true;
-      checked([git, "commit", "-m", "Release " + tag], env, "Die Release-Änderungen konnten nicht committed werden.");
-      releaseCommit = checked([git, "rev-parse", "HEAD"], env, "Release-Commit konnte nicht gelesen werden.");
-      if (checked([git, "rev-parse", releaseCommit + "^{tree}"], env, "Release-Commit konnte nicht geprüft werden.") !== releaseTree) {
-        throw Error("Der Git-Commit weicht vom geprüften APK-Arbeitsstand ab.");
-      }
-      checked([git, "push", pushUrl, releaseCommit + ":" + branchRef], env,
-        "Der Release-Commit ist lokal gespeichert. Der Push nach GitHub ist fehlgeschlagen.");
+      const pub = publish;
+      const expectedOriginalTree = originalTree;
+      const expectedReleaseTree = releaseTree;
+      await workflow.step("Release-Commit erstellen & pushen", async ctx => {
+        const { git, commit, branchRef, pushUrl } = pub;
+        ctx.status("Arbeitsstand prüfen");
+        if (await checked([git, "symbolic-ref", "HEAD"], env, "Git-Branch konnte nicht geprüft werden.") !== branchRef ||
+            await checked([git, "rev-parse", "HEAD"], env, "Git-Commit konnte nicht geprüft werden.") !== commit ||
+            await checked([git, "write-tree"], env, "Git-Index konnte nicht geprüft werden.") !== expectedOriginalTree ||
+            await snapshotRelease(git, snapshotEnv) !== expectedReleaseTree) {
+          throw Error("Der Git-Arbeitsstand hat sich während des Builds geändert.");
+        }
+        ctx.status("Commit erstellen");
+        await checked([git, "read-tree", expectedReleaseTree], env, "Release-Änderungen konnten nicht in den Git-Index übernommen werden.");
+        stagedRelease = true;
+        await checked([git, "commit", "-m", "Release " + tag], env, "Die Release-Änderungen konnten nicht committed werden.");
+        const committed = await checked([git, "rev-parse", "HEAD"], env, "Release-Commit konnte nicht gelesen werden.");
+        releaseCommit = committed;
+        if (await checked([git, "rev-parse", committed + "^{tree}"], env, "Release-Commit konnte nicht geprüft werden.") !== expectedReleaseTree) {
+          throw Error("Der Git-Commit weicht vom geprüften APK-Arbeitsstand ab.");
+        }
+        ctx.status("Nach GitHub pushen");
+        await checked([git, "push", pushUrl, committed + ":" + branchRef], env,
+          "Der Release-Commit ist lokal gespeichert. Der Push nach GitHub ist fehlgeschlagen.");
+        ctx.note(committed.slice(0, 7));
+      });
     }
-    renameSync(stagedApk, apk);
-    writeFileSync(checksum, hash + "  " + version.asset + "\n");
-    console.log(apk);
-    console.log("APK und Signatur geprüft. SHA-256: " + hash);
+
+    let hash = "";
+    if (verifyOnly) {
+      hash = await workflow.step("Prüfsumme erstellen", ctx => {
+        const digest = createHash("sha256").update(readFileSync(stagedApk)).digest("hex");
+        renameSync(stagedApk, apk);
+        writeFileSync(checksum, digest + "  " + version.asset + "\n");
+        ctx.note(digest.slice(0, 12));
+        return digest;
+      });
+    } else if (publish && releaseCommit) {
+      const pub = publish;
+      const committed = releaseCommit;
+      hash = createHash("sha256").update(readFileSync(stagedApk)).digest("hex");
+      renameSync(stagedApk, apk);
+      writeFileSync(checksum, hash + "  " + version.asset + "\n");
+
+      const remote = ["--repo", "github.com/" + pub.repo];
+      await workflow.step("GitHub-Release anlegen & Assets hochladen", async ctx => {
+        ctx.status("Entwurf anlegen");
+        const draftRaw = await checked([pub.gh, "api", "--hostname", "github.com", "--method", "POST",
+          "repos/" + pub.repo + "/releases",
+          "-f", "tag_name=" + tag, "-f", "target_commitish=" + committed,
+          "-f", "name=USBCam " + expectedVersion.versionName, "-F", "draft=true"],
+          env, "Der GitHub-Release-Entwurf konnte nicht erstellt werden.");
+        const draftData = JSON.parse(draftRaw) as { html_url: string; upload_url: string };
+        const draftUrl = draftData.html_url;
+
+        try {
+          const tokenRes = await tryRun([pub.gh, "auth", "token", "--hostname", "github.com"], env);
+          const token = tokenRes.exitCode === 0 ? tokenRes.stdout.trim() : "";
+          const canStreamUpload = Boolean(token) && /^https:\/\/uploads\.github\.com\//.test(draftData.upload_url ?? "");
+          if (canStreamUpload) {
+            await uploadReleaseAsset({
+              uploadUrlTemplate: draftData.upload_url,
+              filePath: apk,
+              fileName: version.asset,
+              contentType: "application/vnd.android.package-archive",
+              token,
+              ctx,
+            });
+            await uploadReleaseAsset({
+              uploadUrlTemplate: draftData.upload_url,
+              filePath: checksum,
+              fileName: version.asset + ".sha256",
+              contentType: "text/plain; charset=utf-8",
+              token,
+              ctx,
+            });
+          } else {
+            ctx.status(version.asset);
+            await runCommand([pub.gh, "release", "upload", tag, apk, checksum, ...remote], {
+              env,
+              errorMessage: "Upload fehlgeschlagen. Der Release bleibt als Entwurf erhalten: " + draftUrl,
+            });
+          }
+          ctx.note(formatBytes(statSync(apk).size));
+        } catch (uploadError) {
+          const reason = uploadError instanceof Error ? uploadError.message : String(uploadError);
+          throw Error(`Upload fehlgeschlagen. Der Release bleibt als Entwurf erhalten: ${draftUrl}\n${reason}`);
+        }
+      });
+
+      const releaseUrl = await workflow.step("Release veröffentlichen", async ctx => {
+        ctx.status("Entwurf freigeben");
+        await checked([pub.gh, "release", "edit", tag, ...remote, "--draft=false", "--latest"], env,
+          "Veröffentlichung fehlgeschlagen. Prüfe den Entwurf auf GitHub.");
+        const url = await checked([pub.gh, "release", "view", tag, ...remote, "--json", "url", "--jq", ".url"], env,
+          "Release wurde veröffentlicht, der Link konnte nicht gelesen werden.");
+        ctx.note("Live");
+        return url;
+      });
+
+      summary([
+        ["Version", `${expectedVersion.versionName} (${expectedVersion.versionCode})`],
+        ["Commit", style.dim(releaseCommit.slice(0, 7))],
+        ["APK", apk],
+        ["Größe", formatBytes(statSync(apk).size)],
+        ["SHA-256", hash],
+        ["Release", style.cyan(releaseUrl)],
+      ], workflow.elapsedMs());
+      return;
+    }
+
+    summary([
+      ["Version", `${expectedVersion.versionName} (${expectedVersion.versionCode})`],
+      ["APK", apk],
+      ["Größe", formatBytes(statSync(apk).size)],
+      ["SHA-256", hash],
+    ], workflow.elapsedMs());
   } finally {
     rmSync(stagedApk, { force: true });
     rmSync(indexFile, { force: true });
     if (publish && wroteVersion && !releaseCommit &&
-        spawn([publish.git, "rev-parse", "HEAD"], env).stdout.toString().trim() === publish.commit) {
+        (await tryRun([publish.git, "rev-parse", "HEAD"], env)).stdout.trim() === publish.commit) {
       if (existsSync(versionFile) && readFileSync(versionFile, "utf8") === bumped) writeFileSync(versionFile, original);
       if (stagedRelease && originalTree &&
-          spawn([publish.git, "write-tree"], env).stdout.toString().trim() === releaseTree) {
-        checked([publish.git, "read-tree", originalTree], env, "Der ursprüngliche Git-Index konnte nicht wiederhergestellt werden.");
+          (await tryRun([publish.git, "write-tree"], env)).stdout.trim() === releaseTree) {
+        await checked([publish.git, "read-tree", originalTree], env, "Der ursprüngliche Git-Index konnte nicht wiederhergestellt werden.");
       }
     }
   }
-
-  if (!publish || !releaseCommit) return;
-  const { gh, repo } = publish;
-  const remote = ["--repo", "github.com/" + repo];
-  const draft = checked([gh, "api", "--hostname", "github.com", "--method", "POST", "repos/" + repo + "/releases",
-    "-f", "tag_name=" + tag, "-f", "target_commitish=" + releaseCommit,
-    "-f", "name=USBCam " + expectedVersion.versionName, "-F", "draft=true", "--jq", ".html_url"],
-    env, "Der GitHub-Release-Entwurf konnte nicht erstellt werden.");
-  checked([gh, "release", "upload", tag, apk, checksum, ...remote], env,
-    "Upload fehlgeschlagen. Der Release bleibt als Entwurf erhalten: " + draft);
-  checked([gh, "release", "edit", tag, ...remote, "--draft=false", "--latest"], env,
-    "Veröffentlichung fehlgeschlagen. Prüfe den Entwurf: " + draft);
-  console.log(checked([gh, "release", "view", tag, ...remote, "--json", "url", "--jq", ".url"], env,
-    "Release wurde veröffentlicht, der Link konnte nicht gelesen werden."));
-}
-
-function snapshotRelease(git: string, env: NodeJS.ProcessEnv) {
-  checkReleaseFiles(git, env);
-  checked([git, "add", "--all"], env, "Projektänderungen konnten nicht für den Release vorgemerkt werden.");
-  checkReleaseFiles(git, env);
-  return checked([git, "write-tree"], env, "Release-Arbeitsstand konnte nicht festgehalten werden.");
 }
