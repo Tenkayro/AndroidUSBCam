@@ -141,6 +141,12 @@ private fun WebcamControl(control: Control, value: ControlValue, values: Map<Con
     when (control) {
         Control.AUTO_FOCUS, Control.AUTO_WHITE_BALANCE ->
             SwitchRow(label, value.current != 0, true) { change(if (it) 1 else 0) }
+        Control.EXPOSURE_PRIORITY -> {
+            val autoExposure = (values[Control.EXPOSURE_MODE]?.current ?: 2) in listOf(2, 8)
+            SwitchRow(label, value.current == 0, autoExposure, stringResource(R.string.constant_frame_rate_detail)) {
+                change(if (it) 0 else 1)
+            }
+        }
         Control.EXPOSURE_MODE -> {
             val modes = mapOf(1 to R.string.manual, 2 to R.string.automatic, 4 to R.string.shutter_priority, 8 to R.string.aperture_priority)
                 .filterKeys { it and value.max != 0 }
@@ -196,10 +202,15 @@ private fun Choice(label: String, selected: Boolean, enabled: Boolean, detail: S
 }
 
 @Composable
-private fun SwitchRow(label: String, value: Boolean, enabled: Boolean, change: (Boolean) -> Unit) {
+private fun SwitchRow(label: String, value: Boolean, enabled: Boolean, detail: String? = null, change: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyMedium)
+            if (detail != null) {
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
         Switch(checked = value, enabled = enabled, onCheckedChange = change,
             modifier = Modifier.semantics { contentDescription = label })
     }

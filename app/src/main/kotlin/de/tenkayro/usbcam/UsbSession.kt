@@ -308,19 +308,31 @@ internal class UsbSession(context: Context) {
         val prefs = preferences ?: return
         val camera = engine ?: return
         if (mutable.value.controls.isEmpty()) {
+            var autoExposure = true
             val controls = buildMap {
                 for (control in Control.entries) {
                     val value = camera.read(control) ?: continue
                     val saved = prefs.getInt("control.${control.name}", value.current)
                     val valid = if (control == Control.EXPOSURE_MODE) saved and value.max != 0
                         else saved in value.min..value.max
-                    val updated = if (valid && saved != value.current && camera.set(control, saved)) {
+                    val forceZero = control == Control.EXPOSURE_PRIORITY && saved == 0 && autoExposure
+                    val updated = if (valid && (saved != value.current || forceZero) && camera.set(control, saved)) {
                         camera.read(control) ?: value
                     } else value
+                    if (control == Control.EXPOSURE_MODE) autoExposure = updated.current in listOf(2, 8)
                     put(control, updated)
                 }
             }
             mutable.update { it.copy(controls = controls) }
+        } else {
+            val currentControls = mutable.value.controls
+            val priority = currentControls[Control.EXPOSURE_PRIORITY]
+            val exposureMode = currentControls[Control.EXPOSURE_MODE]?.current ?: 2
+            if (priority != null && priority.current == 0 && exposureMode in listOf(2, 8) &&
+                camera.set(Control.EXPOSURE_PRIORITY, 0)) {
+                val actual = camera.read(Control.EXPOSURE_PRIORITY)?.current ?: 0
+                mutable.update { it.copy(controls = it.controls + (Control.EXPOSURE_PRIORITY to priority.copy(current = actual))) }
+            }
         }
         val options = mutable.value.options.copy(mode = mode.preferenceKey)
         options.save(prefs)
@@ -361,6 +373,13 @@ internal class UsbSession(context: Context) {
         val actual = camera.read(control)?.current ?: requested
         preferences?.edit { putInt("control.${control.name}", actual) }
         mutable.update { it.copy(controls = it.controls + (control to value.copy(current = actual))) }
+        if (control == Control.EXPOSURE_MODE && actual in listOf(2, 8)) {
+            val priority = mutable.value.controls[Control.EXPOSURE_PRIORITY]
+            if (priority != null && priority.current == 0 && camera.set(Control.EXPOSURE_PRIORITY, 0)) {
+                val priorityActual = camera.read(Control.EXPOSURE_PRIORITY)?.current ?: 0
+                mutable.update { it.copy(controls = it.controls + (Control.EXPOSURE_PRIORITY to priority.copy(current = priorityActual))) }
+            }
+        }
     }
 
     fun options(update: (CameraOptions) -> CameraOptions) = worker.post {

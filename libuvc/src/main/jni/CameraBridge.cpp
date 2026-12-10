@@ -86,12 +86,13 @@ bool supportsControl(uvc_device_handle_t* handle, jint id) {
         case 0: return terminal && (terminal->bmControls & (1u << 17));
         case 1: return terminal && (terminal->bmControls & (1u << 5));
         case 2: return terminal && (terminal->bmControls & (1u << 1));
-        case 3: return terminal && (terminal->bmControls & (1u << 3));
-        case 4: return unit && (unit->bmControls & (1u << 0));
-        case 5: return unit && (unit->bmControls & (1u << 1));
-        case 6: return unit && (unit->bmControls & (1u << 3));
-        case 7: return unit && (unit->bmControls & (1u << 12));
-        case 8: return unit && (unit->bmControls & (1u << 6));
+        case 3: return terminal && (terminal->bmControls & (1u << 2));
+        case 4: return terminal && (terminal->bmControls & (1u << 3));
+        case 5: return unit && (unit->bmControls & (1u << 0));
+        case 6: return unit && (unit->bmControls & (1u << 1));
+        case 7: return unit && (unit->bmControls & (1u << 3));
+        case 8: return unit && (unit->bmControls & (1u << 12));
+        case 9: return unit && (unit->bmControls & (1u << 6));
         default: return false;
     }
 }
@@ -289,12 +290,13 @@ extern "C" JNIEXPORT jintArray JNICALL USBCAM_JNI(control)(
         case 0: return readControl(env, handle, uvc_get_focus_auto, 1);
         case 1: return readControl(env, handle, uvc_get_focus_abs);
         case 2: return readControl(env, handle, uvc_get_ae_mode, 2);
-        case 3: return readControl(env, handle, uvc_get_exposure_abs);
-        case 4: return readControl(env, handle, uvc_get_brightness);
-        case 5: return readControl(env, handle, uvc_get_contrast);
-        case 6: return readControl(env, handle, uvc_get_saturation);
-        case 7: return readControl(env, handle, uvc_get_white_balance_temperature_auto, 1);
-        case 8: return readControl(env, handle, uvc_get_white_balance_temperature);
+        case 3: return readControl(env, handle, uvc_get_ae_priority, 1);
+        case 4: return readControl(env, handle, uvc_get_exposure_abs);
+        case 5: return readControl(env, handle, uvc_get_brightness);
+        case 6: return readControl(env, handle, uvc_get_contrast);
+        case 7: return readControl(env, handle, uvc_get_saturation);
+        case 8: return readControl(env, handle, uvc_get_white_balance_temperature_auto, 1);
+        case 9: return readControl(env, handle, uvc_get_white_balance_temperature);
         default: return nullptr;
     }
 }
@@ -307,12 +309,13 @@ extern "C" JNIEXPORT jint JNICALL USBCAM_JNI(writeControl)(
         case 0: return uvc_set_focus_auto(handle, value);
         case 1: return uvc_set_focus_abs(handle, value);
         case 2: return uvc_set_ae_mode(handle, value);
-        case 3: return uvc_set_exposure_abs(handle, value);
-        case 4: return uvc_set_brightness(handle, value);
-        case 5: return uvc_set_contrast(handle, value);
-        case 6: return uvc_set_saturation(handle, value);
-        case 7: return uvc_set_white_balance_temperature_auto(handle, value);
-        case 8: return uvc_set_white_balance_temperature(handle, value);
+        case 3: return uvc_set_ae_priority(handle, value);
+        case 4: return uvc_set_exposure_abs(handle, value);
+        case 5: return uvc_set_brightness(handle, value);
+        case 6: return uvc_set_contrast(handle, value);
+        case 7: return uvc_set_saturation(handle, value);
+        case 8: return uvc_set_white_balance_temperature_auto(handle, value);
+        case 9: return uvc_set_white_balance_temperature(handle, value);
         default: return UVC_ERROR_INVALID_PARAM;
     }
 }

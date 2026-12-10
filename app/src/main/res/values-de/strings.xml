@@ -63,6 +63,8 @@
     <string name="autofocus">Autofokus</string>
     <string name="focus">Fokus</string>
     <string name="exposure_mode">Belichtungsmodus</string>
+    <string name="constant_frame_rate">Konstante Bildrate</string>
+    <string name="constant_frame_rate_detail">Hält maximale FPS bei wenig Licht (dunkleres Bild)</string>
     <string name="exposure">Belichtung</string>
     <string name="brightness">Helligkeit</string>
     <string name="contrast">Kontrast</string>

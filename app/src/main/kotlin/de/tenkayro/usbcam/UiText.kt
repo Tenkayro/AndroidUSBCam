@@ -15,6 +15,7 @@ internal val Control.labelRes: Int
         Control.AUTO_FOCUS -> R.string.autofocus
         Control.FOCUS -> R.string.focus
         Control.EXPOSURE_MODE -> R.string.exposure_mode
+        Control.EXPOSURE_PRIORITY -> R.string.constant_frame_rate
         Control.EXPOSURE -> R.string.exposure
         Control.BRIGHTNESS -> R.string.brightness
         Control.CONTRAST -> R.string.contrast
