@@ -43,6 +43,9 @@
     <string name="fps_value">%1$s fps</string>
     <string name="duration">%1$02d:%2$02d</string>
     <string name="mute_microphone">Mute microphone</string>
+    <string name="noise_suppression">Noise suppression</string>
+    <string name="noise_suppression_detail">Filters background noise with RNNoise</string>
+    <string name="microphone_locked_while_active">Stop recording or livestream to change microphone.</string>
     <string name="monitor_audio">Live audio</string>
     <string name="playback_volume">Playback volume</string>
     <string name="mirror_image">Mirror image</string>

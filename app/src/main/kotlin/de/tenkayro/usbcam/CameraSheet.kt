@@ -49,6 +49,9 @@ internal fun CameraSheet(panel: Panel, state: SessionState, session: UsbSession,
     withMicrophone: (() -> Unit) -> Unit, close: () -> Unit) {
     val mode = state.mode ?: return
     val canChange = state.recordingSince == null && !state.savingVideo && state.streamStatus == StreamStatus.OFF
+    LaunchedEffect(panel) {
+        if (panel == Panel.AUDIO) session.refreshAudioDevices()
+    }
     ModalBottomSheet(onDismissRequest = close) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding()
             .padding(start = 22.dp, end = 22.dp, bottom = 22.dp)) {
@@ -290,11 +293,27 @@ private fun AudioSettings(state: SessionState, session: UsbSession, canChange: B
             session.options { it.copy(audio = source.key) }
         }
     }
+    if (!canChange) {
+        Text(
+            stringResource(R.string.microphone_locked_while_active),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+    }
     HorizontalDivider(Modifier.padding(vertical = 9.dp))
     SwitchRow(stringResource(R.string.mute_microphone), state.options.muted, canChange) { value ->
         session.options { it.copy(muted = value) }
     }
     if (state.audioSource != null && !state.options.muted) {
+        SwitchRow(
+            stringResource(R.string.noise_suppression),
+            state.options.noiseSuppression,
+            true,
+            stringResource(R.string.noise_suppression_detail),
+        ) { enabled ->
+            session.options { it.copy(noiseSuppression = enabled) }
+        }
         SwitchRow(stringResource(R.string.monitor_audio), state.options.monitor, true) { enabled ->
             if (enabled) withMicrophone { session.options { it.copy(monitor = true) } }
             else session.options { it.copy(monitor = false) }

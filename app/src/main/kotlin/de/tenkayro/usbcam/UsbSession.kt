@@ -455,6 +455,7 @@ internal class UsbSession(context: Context) {
         val devices = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
         val external = devices.filter { it.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
             it.type == AudioDeviceInfo.TYPE_USB_HEADSET || it.type == AudioDeviceInfo.TYPE_USB_ACCESSORY }
+        val builtInIndex = pickBuiltInMicIndex(devices.map { it.toEndpoint() })
         return buildMap {
             for (device in external.sortedBy { it.address }) {
                 // A unique product name survives a port change. Identical endpoints use their address.
@@ -463,7 +464,7 @@ internal class UsbSession(context: Context) {
                 val id = if (unique) name else "$name:${device.address}"
                 put("usb:$id", device)
             }
-            devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }?.let { put(AUDIO_PHONE, it) }
+            if (builtInIndex >= 0) put(AUDIO_PHONE, devices[builtInIndex])
         }
     }
 
@@ -482,6 +483,7 @@ internal class UsbSession(context: Context) {
     }
 
     fun audioPermissionResult() = worker.post { refreshAudio() }
+    fun refreshAudioDevices() = worker.post { refreshAudio() }
 
     private fun refreshAudio() {
         if (destroyed || engine == null || !active) return
@@ -489,13 +491,14 @@ internal class UsbSession(context: Context) {
         val chosen = preferredAudio(devices)
         val config = mutable.value.options
         val hasExternal = devices.keys.any { it.startsWith("usb:") }
-        val showAudio = hasExternal || selected?.hasInterface(UsbConstants.USB_CLASS_AUDIO) == true ||
-            config.audio == AUDIO_PHONE
+        val hasUsbAudio = hasExternal || selected?.hasInterface(UsbConstants.USB_CLASS_AUDIO) == true
+        val listedChoices = devices.map { (key, device) ->
+            AudioChoice(key, if (key == AUDIO_PHONE) strings.getString(R.string.phone_microphone) else device.productName.toString())
+        }
         mutable.update { it.copy(
-            audioChoices = if (showAudio) listOf(AudioChoice(AUDIO_AUTO, strings.getString(R.string.usb_microphone_auto))) +
-                devices.map { (key, device) ->
-                    AudioChoice(key, if (key == AUDIO_PHONE) strings.getString(R.string.phone_microphone) else device.productName.toString())
-                } else devices.filterKeys { key -> key == AUDIO_PHONE }.map { AudioChoice(it.key, strings.getString(R.string.phone_microphone)) },
+            audioChoices = if (hasUsbAudio) {
+                listOf(AudioChoice(AUDIO_AUTO, strings.getString(R.string.usb_microphone_auto))) + listedChoices
+            } else listedChoices,
             audioSource = chosen?.let { device ->
                 if (device.type == AudioDeviceInfo.TYPE_BUILTIN_MIC) strings.getString(R.string.phone_microphone) else device.productName.toString()
             },
@@ -513,6 +516,7 @@ internal class UsbSession(context: Context) {
             val audio = audio(chosen)
             audio.play = config.monitor
             audio.volume = config.volume
+            audio.noiseSuppression = config.noiseSuppression
         } catch (error: Exception) {
             audioError(error)
         }
@@ -536,6 +540,7 @@ internal class UsbSession(context: Context) {
             failed = { error -> worker.post {
                 if (inputAudio === created) audioError(error)
             } })
+        created.noiseSuppression = mutable.value.options.noiseSuppression
         inputAudio = created
         inputAudioId = device.id
         return created

@@ -18,6 +18,7 @@ internal data class CameraOptions(
     val muted: Boolean = false,
     val monitor: Boolean = false,
     val volume: Float = .5f,
+    val noiseSuppression: Boolean = false,
 ) {
     fun save(prefs: SharedPreferences) {
         prefs.edit {
@@ -30,6 +31,7 @@ internal data class CameraOptions(
             putBoolean("muted", muted)
             putBoolean("monitor", monitor)
             putFloat("volume", volume)
+            putBoolean("noiseSuppression", noiseSuppression)
         }
     }
 
@@ -41,6 +43,7 @@ internal data class CameraOptions(
             prefs.getString("audio", AUDIO_AUTO) ?: AUDIO_AUTO,
             prefs.getBoolean("muted", false), prefs.getBoolean("monitor", false),
             prefs.getFloat("volume", .5f),
+            prefs.getBoolean("noiseSuppression", false),
         )
     }
 }

@@ -43,6 +43,9 @@
     <string name="fps_value">%1$s fps</string>
     <string name="duration">%1$02d:%2$02d</string>
     <string name="mute_microphone">Mikrofon stummschalten</string>
+    <string name="noise_suppression">Rauschfilter</string>
+    <string name="noise_suppression_detail">Filtert Hintergrundgeräusche mit RNNoise</string>
+    <string name="microphone_locked_while_active">Beende Aufnahme oder Livestream, um das Mikrofon zu wechseln.</string>
     <string name="monitor_audio">Live-Ton</string>
     <string name="playback_volume">Wiedergabelautstärke</string>
     <string name="mirror_image">Bild spiegeln</string>
