@@ -23,6 +23,7 @@ Thumbs.db
 /.dev/*
 !/.dev/android.ts
 !/.dev/release.ts
+!/.dev/ui.ts
 
 # APKs and checksums are GitHub Release assets
 *.apk

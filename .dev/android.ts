@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, renameSync, copyFileSync, rmSync, chmodSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, copyFileSync, rmSync, chmodSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import { release } from "./release";
@@ -124,7 +124,14 @@ async function debugKey(ctx?: StepContext) {
   ctx?.note("Neu erstellt");
 }
 
-async function checkToolchain(ctx?: StepContext) {
+function wrapperGradleVersion(): string {
+  const wrapperProps = join(root, "gradle", "wrapper", "gradle-wrapper.properties");
+  if (!existsSync(wrapperProps)) return "Gradle";
+  const match = readFileSync(wrapperProps, "utf8").match(/gradle-([0-9]+(?:\.[0-9]+)*)/);
+  return match ? `Gradle ${match[1]}` : "Gradle";
+}
+
+async function checkToolchain(ctx?: StepContext, verifyGradleCli = true) {
   ctx?.status("SDK-Komponenten prüfen");
   const required = [adb, buildTools, join(sdk, "ndk", "28.2.13676358"), join(sdk, "platforms", "android-37.0")];
   const missing = required.filter(path => !existsSync(path));
@@ -132,15 +139,19 @@ async function checkToolchain(ctx?: StepContext) {
     throw Error("SDK-Komponenten fehlen: " + missing.join(", ") +
       ". Mit sdkmanager installieren: " + sdkPackages.map(name => '"' + name + '"').join(" "));
   }
-  ctx?.status("Java & ADB prüfen");
+  ctx?.status(verifyGradleCli ? "Java, ADB & Gradle prüfen" : "Java & ADB prüfen");
   const [javaRes, adbRes, gradleRes] = await Promise.all([
     runCommand([javaBin, "-version"], { env, streamToConsole: false, errorMessage: "Java konnte nicht gestartet werden." }),
     runCommand([adb, "version"], { env, streamToConsole: false, errorMessage: "ADB konnte nicht gestartet werden." }),
-    runCommand(gradleArgs(["--version"]), { env, streamToConsole: false, errorMessage: "Gradle konnte nicht gestartet werden." }),
+    verifyGradleCli
+      ? runCommand(gradleArgs(["--version"]), { env, streamToConsole: false, errorMessage: "Gradle konnte nicht gestartet werden." })
+      : Promise.resolve(null),
   ]);
   const javaVer = (javaRes.stderr || javaRes.stdout).split(/\r?\n/)[0]?.trim() ?? "JDK";
   const adbVer = adbRes.stdout.split(/\r?\n/)[0]?.trim() ?? "ADB";
-  const gradleVer = gradleRes.stdout.match(/Gradle\s+[^\s]+/)?.[0] ?? "Gradle";
+  const gradleVer = gradleRes
+    ? (gradleRes.stdout.match(/Gradle\s+[^\s]+/)?.[0] ?? "Gradle")
+    : wrapperGradleVersion();
   ctx?.note(`${gradleVer} · Bun ${Bun.version}`);
   return { javaVer, adbVer, gradleVer };
 }
@@ -215,7 +226,7 @@ async function main() {
         properties,
         java: javaBin,
         keytool: keytoolBin,
-        checkToolchain: async ctx => { await checkToolchain(ctx); },
+        checkToolchain: async ctx => { await checkToolchain(ctx, false); },
         build: async (destination, ctx) => {
           await assembleApk("release", ctx);
           stageApk("release", destination);
