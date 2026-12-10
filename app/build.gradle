@@ -72,7 +72,7 @@ android {
             vcsInfo.include = false
             minifyEnabled true
             shrinkResources true
-            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
     buildFeatures {
@@ -95,6 +95,7 @@ androidComponents.onVariants(androidComponents.selector().all()) { variant ->
 
 dependencies {
     implementation project(':libuvc')
+    implementation 'org.opencv:opencv:4.14.0'
     implementation 'androidx.activity:activity-compose:1.12.2'
     implementation 'androidx.appcompat:appcompat:1.7.0'
     implementation 'androidx.core:core-splashscreen:1.2.0'

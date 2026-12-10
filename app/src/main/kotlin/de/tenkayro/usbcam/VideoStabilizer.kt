@@ -1,10 +1,14 @@
 package de.tenkayro.usbcam
 
+import java.nio.ByteBuffer
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.hypot
 import kotlin.math.min
+import kotlin.math.sign
 import kotlin.math.sin
+import kotlin.math.tanh
 
 // Maps normalized output coordinates to the current camera image.
 internal data class Stabilization(
@@ -16,241 +20,199 @@ internal data class Stabilization(
     val offsetY: Float,
 )
 
-internal class VideoStabilizer(private val width: Int, private val height: Int) {
-    var input = ByteArray(width * height)
-        private set
-    private var previous = ByteArray(width * height)
+internal data class MotionEstimate(
+    val dx: Double,
+    val dy: Double,
+    val dAngle: Double,
+    val stationary: Boolean = false,
+)
+
+internal interface MotionEstimator : AutoCloseable {
+    fun estimate(rgba: ByteBuffer): MotionEstimate?
+    fun reset()
+}
+
+internal class StabilizationFilter(private val width: Int, private val height: Int) {
+    private val transDeadzone = 0.22 * (width / 320.0)
+    private val stillThreshold = 0.08 * (width / 320.0)
+    private val marginX = width * (1.0 - CROP) * 0.5
+    private val marginY = height * (1.0 - CROP) * 0.5
+    private val maxAngle = min(0.065, 0.095 * min(width.toDouble() / height, height.toDouble() / width))
+
     private var previousTime = 0L
-    private val matches = Array(20) { Match() }
-    private val costs = IntArray(SEARCH_WIDTH * SEARCH_WIDTH)
-    private var count = 0
     private var shiftX = 0.0
     private var shiftY = 0.0
     private var angle = 0.0
-    private var deltaX = 0.0
-    private var deltaY = 0.0
-    private var deltaAngle = 0.0
+    private var velX = 0.0
+    private var velY = 0.0
+    private var velA = 0.0
+    private var stillTime = 0.0
 
-    fun update(timeNanos: Long): Stabilization {
+    fun reset() {
+        previousTime = 0L
+        shiftX = 0.0
+        shiftY = 0.0
+        angle = 0.0
+        velX = 0.0
+        velY = 0.0
+        velA = 0.0
+        stillTime = 0.0
+    }
+
+    fun update(estimate: MotionEstimate?, timeNanos: Long): Stabilization {
         val elapsed = timeNanos - previousTime
-        if (previousTime == 0L || elapsed <= 0L || elapsed > 250_000_000L) {
-            shiftX = 0.0
-            shiftY = 0.0
-            angle = 0.0
-        } else if (estimateMotion()) {
-            val decay = exp(-elapsed / 230_000_000.0)
-            val rotatedX = cos(deltaAngle) * shiftX - sin(deltaAngle) * shiftY
-            val rotatedY = sin(deltaAngle) * shiftX + cos(deltaAngle) * shiftY
-            shiftX = (rotatedX + deltaX) * decay
-            shiftY = (rotatedY + deltaY) * decay
-            val angleLimit = min(.042, .09 * min(width.toDouble() / height, height.toDouble() / width))
-            angle = ((angle + deltaAngle) * decay).coerceIn(-angleLimit, angleLimit)
-        } else {
-            // Recenter gradually when the scene changes or has too little trackable detail.
-            val decay = exp(-elapsed / 100_000_000.0)
-            shiftX *= decay
-            shiftY *= decay
-            angle *= decay
+        if (previousTime == 0L || elapsed <= 0L || elapsed > MAX_GAP_NANOS) {
+            reset()
+            previousTime = timeNanos
+            return outputStabilization()
         }
-        val recycled = previous
-        previous = input
-        input = recycled
+
+        val dt = (elapsed / 1_000_000_000.0).coerceIn(MIN_DT, MAX_DT)
         previousTime = timeNanos
 
+        if (estimate == null) {
+            val velDecay = exp(-dt / 0.15)
+            val lostDecay = exp(-dt / TAU_LOST)
+            velX *= velDecay
+            velY *= velDecay
+            velA *= velDecay
+            shiftX *= lostDecay
+            shiftY *= lostDecay
+            angle *= lostDecay
+            stillTime = 0.0
+        } else {
+            val mag = hypot(estimate.dx, estimate.dy)
+            val cleanDx: Double
+            val cleanDy: Double
+            if (mag <= transDeadzone) {
+                cleanDx = 0.0
+                cleanDy = 0.0
+            } else {
+                val scale = (mag - transDeadzone) / mag
+                cleanDx = estimate.dx * scale
+                cleanDy = estimate.dy * scale
+            }
+            val cleanDa = if (abs(estimate.dAngle) <= ANGLE_DEADZONE) {
+                0.0
+            } else {
+                estimate.dAngle - sign(estimate.dAngle) * ANGLE_DEADZONE
+            }
+
+            val isStill = estimate.stationary || (cleanDx == 0.0 && cleanDy == 0.0 && cleanDa == 0.0)
+            if (isStill) {
+                stillTime += dt
+                val velDecay = exp(-dt / 0.08)
+                velX *= velDecay
+                velY *= velDecay
+                velA *= velDecay
+                if (stillTime > STILL_HOLD_SECS) {
+                    val settle = exp(-dt / TAU_STILL_SETTLE)
+                    shiftX *= settle
+                    shiftY *= settle
+                    angle *= settle
+                    if (hypot(shiftX, shiftY) < stillThreshold && abs(angle) < 0.0003) {
+                        shiftX = 0.0
+                        shiftY = 0.0
+                        angle = 0.0
+                    }
+                }
+            } else {
+                stillTime = 0.0
+                val velAlpha = 1.0 - exp(-dt / 0.20)
+                velX += velAlpha * ((cleanDx / dt) - velX)
+                velY += velAlpha * ((cleanDy / dt) - velY)
+                velA += velAlpha * ((cleanDa / dt) - velA)
+
+                val cosDa = cos(cleanDa)
+                val sinDa = sin(cleanDa)
+                val nextX = cosDa * shiftX - sinDa * shiftY + cleanDx
+                val nextY = sinDa * shiftX + cosDa * shiftY + cleanDy
+                val nextA = angle + cleanDa
+
+                val usageX = (abs(nextX) / marginX.coerceAtLeast(1.0)).coerceIn(0.0, 1.0)
+                val usageY = (abs(nextY) / marginY.coerceAtLeast(1.0)).coerceIn(0.0, 1.0)
+                val usageA = (abs(nextA) / maxAngle.coerceAtLeast(1e-6)).coerceIn(0.0, 1.0)
+
+                val panX = if (velX * nextX > 0.0) (abs(velX) / (width * 0.12)).coerceIn(0.0, 1.0) else 0.0
+                val panY = if (velY * nextY > 0.0) (abs(velY) / (height * 0.12)).coerceIn(0.0, 1.0) else 0.0
+                val panA = if (velA * nextA > 0.0) (abs(velA) / 0.15).coerceIn(0.0, 1.0) else 0.0
+
+                val tauX = TAU_SHAKE + (TAU_PAN - TAU_SHAKE) * maxOf(usageX * usageX, panX * 0.85).coerceIn(0.0, 1.0)
+                val tauY = TAU_SHAKE + (TAU_PAN - TAU_SHAKE) * maxOf(usageY * usageY, panY * 0.85).coerceIn(0.0, 1.0)
+                val tauA = TAU_ANGLE + (TAU_PAN - TAU_ANGLE) * maxOf(usageA * usageA, panA * 0.85).coerceIn(0.0, 1.0)
+
+                shiftX = nextX * exp(-dt / tauX)
+                shiftY = nextY * exp(-dt / tauY)
+                angle = nextA * exp(-dt / tauA)
+            }
+        }
+
+        return outputStabilization()
+    }
+
+    private fun outputStabilization(): Stabilization {
+        angle = softLimit(angle, maxAngle).coerceIn(-maxAngle, maxAngle)
         val scale = CROP * cos(angle)
         val skewX = -CROP * sin(angle) * height / width
         val skewY = CROP * sin(angle) * width / height
-        val limitX = ((1 - scale - abs(skewX)) * .5).coerceAtLeast(0.0)
-        val limitY = ((1 - scale - abs(skewY)) * .5).coerceAtLeast(0.0)
-        val x = (shiftX / width).coerceIn(-limitX, limitX)
-        val y = (shiftY / height).coerceIn(-limitY, limitY)
-        // Keep the filter inside the available crop so long pans cannot accumulate drift.
+        val limitX = ((1.0 - scale - abs(skewX)) * 0.5).coerceAtLeast(0.0)
+        val limitY = ((1.0 - scale - abs(skewY)) * 0.5).coerceAtLeast(0.0)
+        val x = softLimit(shiftX / width, limitX).coerceIn(-limitX, limitX)
+        val y = softLimit(shiftY / height, limitY).coerceIn(-limitY, limitY)
         shiftX = x * width
         shiftY = y * height
-        return Stabilization(scale.toFloat(), scale.toFloat(), skewX.toFloat(), skewY.toFloat(),
-            (x + .5 - (scale + skewX) * .5).toFloat(),
-            (y + .5 - (scale + skewY) * .5).toFloat())
+        return Stabilization(
+            scaleX = scale.toFloat(),
+            scaleY = scale.toFloat(),
+            skewX = skewX.toFloat(),
+            skewY = skewY.toFloat(),
+            offsetX = (x + 0.5 - (scale + skewX) * 0.5).toFloat(),
+            offsetY = (y + 0.5 - (scale + skewY) * 0.5).toFloat(),
+        )
     }
 
-    private fun estimateMotion(): Boolean {
-        count = 0
-        for (row in 0..3) {
-            for (column in 0..4) {
-                val x = MARGIN + (width - 1 - 2 * MARGIN) * column / 4
-                val y = MARGIN + (height - 1 - 2 * MARGIN) * row / 3
-                track(x, y)
-            }
-        }
-        if (count < MIN_MATCHES) return false
-
-        // Two well-separated matches propose a rigid-motion model. Count the consensus
-        // across the grid before fitting it, so a moving subject can be rejected as an outlier.
-        var bestCount = 0
-        var bestAngle = 0.0
-        var bestX = 0.0
-        var bestY = 0.0
-        for (i in 0 until count - 1) {
-            val a = matches[i]
-            for (j in i + 1 until count) {
-                val b = matches[j]
-                val x = b.x - a.x
-                val y = b.y - a.y
-                val distance = x * x + y * y
-                if (distance < 400) continue
-                val rotation = (x * (b.dy - a.dy) - y * (b.dx - a.dx)) / distance
-                if (abs(rotation) > .12) continue
-                val tx = (a.dx + b.dx + rotation * (a.y + b.y)) * .5
-                val ty = (a.dy + b.dy - rotation * (a.x + b.x)) * .5
-                var consensus = 0
-                for (k in 0 until count) if (matches[k].fits(tx, ty, rotation)) consensus++
-                if (consensus > bestCount) {
-                    bestCount = consensus
-                    bestAngle = rotation
-                    bestX = tx
-                    bestY = ty
-                }
-            }
-        }
-        if (bestCount < MIN_MATCHES || bestCount * 5 < count * 3) return false
-
-        var avgX = 0.0
-        var avgY = 0.0
-        var avgDx = 0.0
-        var avgDy = 0.0
-        var left = width
-        var right = -width
-        var bottom = height
-        var top = -height
-        for (i in 0 until count) {
-            val m = matches[i]
-            if (!m.fits(bestX, bestY, bestAngle)) continue
-            avgX += m.x
-            avgY += m.y
-            avgDx += m.dx
-            avgDy += m.dy
-            left = minOf(left, m.x)
-            right = maxOf(right, m.x)
-            bottom = minOf(bottom, m.y)
-            top = maxOf(top, m.y)
-        }
-        if (right - left < width / 3 || top - bottom < height / 3) return false
-        avgX /= bestCount
-        avgY /= bestCount
-        avgDx /= bestCount
-        avgDy /= bestCount
-        var numerator = 0.0
-        var denominator = 0.0
-        for (i in 0 until count) {
-            val m = matches[i]
-            if (!m.fits(bestX, bestY, bestAngle)) continue
-            val x = m.x - avgX
-            val y = m.y - avgY
-            numerator += x * (m.dy - avgDy) - y * (m.dx - avgDx)
-            denominator += x * x + y * y
-        }
-        deltaAngle = numerator / denominator
-        deltaX = avgDx + deltaAngle * avgY
-        deltaY = avgDy - deltaAngle * avgX
-        return true
-    }
-
-    private fun track(centerX: Int, centerY: Int) {
-        var x = centerX
-        var y = centerY
-        var texture = 0
-        for (dy in -4..4 step 4) {
-            for (dx in -4..4 step 4) {
-                val candidateX = centerX + dx
-                val candidateY = centerY + dy
-                var horizontal = 0
-                var vertical = 0
-                for (v in -2..2 step 2) {
-                    horizontal += abs(luma(previous, candidateX + 3, candidateY + v) -
-                        luma(previous, candidateX - 3, candidateY + v))
-                    vertical += abs(luma(previous, candidateX + v, candidateY + 3) -
-                        luma(previous, candidateX + v, candidateY - 3))
-                }
-                val detail = minOf(horizontal, vertical)
-                if (detail > texture) {
-                    texture = detail
-                    x = candidateX
-                    y = candidateY
-                }
-            }
-        }
-        if (texture < 27) return
-
-        var best = Int.MAX_VALUE
-        var winner = -1
-        for (index in costs.indices) {
-            val dx = index % SEARCH_WIDTH - SEARCH
-            val dy = index / SEARCH_WIDTH - SEARCH
-            var sum = 0
-            var squared = 0
-            for (v in -PATCH..PATCH step 2) {
-                var oldIndex = (y + v) * width + x - PATCH
-                var newIndex = oldIndex + dy * width + dx
-                repeat(5) {
-                    val difference = (previous[oldIndex].toInt() and 255) - (input[newIndex].toInt() and 255)
-                    sum += difference
-                    squared += difference * difference
-                    oldIndex += 2
-                    newIndex += 2
-                }
-            }
-            // Subtract the patch mean difference to tolerate changes in exposure.
-            val cost = 25 * squared - sum * sum
-            costs[index] = cost
-            if (cost < best) {
-                best = cost
-                winner = index
-            }
-        }
-        if (best > 440 * 25 * 25) return
-        val wx = winner % SEARCH_WIDTH
-        val wy = winner / SEARCH_WIDTH
-        if (wx !in 1 until SEARCH_WIDTH - 1 || wy !in 1 until SEARCH_WIDTH - 1) return
-        var second = Int.MAX_VALUE
-        for (i in costs.indices) {
-            if (abs(i % SEARCH_WIDTH - wx) > 1 || abs(i / SEARCH_WIDTH - wy) > 1) {
-                second = minOf(second, costs[i])
-            }
-        }
-        if (best * 5 + 300 >= second * 4) return
-
-        val match = matches[count++]
-        match.x = x - width / 2
-        match.y = y - height / 2
-        match.dx = wx - SEARCH + interpolate(costs[winner - 1], best, costs[winner + 1])
-        match.dy = wy - SEARCH + interpolate(costs[winner - SEARCH_WIDTH], best, costs[winner + SEARCH_WIDTH])
-    }
-
-    private fun interpolate(before: Int, center: Int, after: Int): Double {
-        val curvature = before + after - 2 * center
-        return if (curvature > 0) ((before - after) / (2.0 * curvature)).coerceIn(-.5, .5) else 0.0
-    }
-
-    private fun luma(frame: ByteArray, x: Int, y: Int) = frame[y * width + x].toInt() and 255
-
-    private class Match {
-        var x = 0
-        var y = 0
-        var dx = 0.0
-        var dy = 0.0
-
-        fun fits(tx: Double, ty: Double, rotation: Double): Boolean {
-            val errorX = dx - (tx - rotation * y)
-            val errorY = dy - (ty + rotation * x)
-            return errorX * errorX + errorY * errorY <= 1.44
-        }
+    private fun softLimit(value: Double, limit: Double): Double {
+        if (limit <= 0.0) return 0.0
+        val knee = 0.78 * limit
+        val mag = abs(value)
+        if (mag <= knee) return value
+        val headroom = limit - knee
+        val limited = knee + headroom * tanh((mag - knee) / headroom)
+        return if (value >= 0.0) limited else -limited
     }
 
     private companion object {
-        const val PATCH = 4
-        const val SEARCH = 7
-        const val SEARCH_WIDTH = 2 * SEARCH + 1
-        const val MARGIN = PATCH + SEARCH + 4
-        const val MIN_MATCHES = 6
-        const val CROP = .88
+        const val CROP = 0.86
+        const val MAX_GAP_NANOS = 250_000_000L
+        const val MIN_DT = 1.0 / 240.0
+        const val MAX_DT = 0.1
+        const val ANGLE_DEADZONE = 0.0014
+        const val TAU_SHAKE = 0.85
+        const val TAU_ANGLE = 0.65
+        const val TAU_PAN = 0.16
+        const val TAU_LOST = 0.35
+        const val TAU_STILL_SETTLE = 0.45
+        const val STILL_HOLD_SECS = 0.25
+    }
+}
+
+internal class VideoStabilizer(
+    width: Int,
+    height: Int,
+    private val estimator: MotionEstimator = OpenCvMotionEstimator(width, height),
+) : AutoCloseable {
+    private val filter = StabilizationFilter(width, height)
+
+    fun update(rgba: ByteBuffer, timeNanos: Long): Stabilization {
+        return filter.update(estimator.estimate(rgba), timeNanos)
+    }
+
+    fun reset() {
+        estimator.reset()
+        filter.reset()
+    }
+
+    override fun close() {
+        estimator.close()
     }
 }

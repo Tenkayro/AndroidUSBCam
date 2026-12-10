@@ -167,7 +167,7 @@ internal class Preview(
         private var sampledAt = 0L
 
         private class MotionSampler(val surface: EGLSurface, val width: Int, val height: Int) {
-            val estimator = VideoStabilizer(width, height)
+            val stabilizer = VideoStabilizer(width, height)
             val pixels = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.LITTLE_ENDIAN)
         }
 
@@ -290,12 +290,13 @@ internal class Preview(
         }
 
         fun analyzeMotion(timeNanos: Long) {
-            // Analyze at about 30 Hz on fast streams. Never read back a full webcam frame.
-            if (timeNanos - sampledAt < 25_000_000L) return
+            // Avoid redundant work if duplicate callbacks arrive within 5 ms, while tracking every 30/60 fps frame.
+            if (sampledAt != 0L && timeNanos - sampledAt < 5_000_000L) return
             val sampler = motion ?: run {
                 val longEdge = maxOf(width, height)
-                val w = (144 * width / longEdge).coerceAtLeast(64)
-                val h = (144 * height / longEdge).coerceAtLeast(64)
+                val target = minOf(320, longEdge)
+                val w = (target * width / longEdge).coerceAtLeast(64)
+                val h = (target * height / longEdge).coerceAtLeast(64)
                 val surface = pbuffer(w, h)
                 check(surface != EGL14.EGL_NO_SURFACE)
                 MotionSampler(surface, w, h).also { motion = it }
@@ -309,22 +310,17 @@ internal class Preview(
                 GLES20.glReadPixels(0, 0, sampler.width, sampler.height,
                     GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, sampler.pixels)
                 check(GLES20.glGetError() == GLES20.GL_NO_ERROR)
-                val luminance = sampler.estimator.input
-                for (i in luminance.indices) {
-                    val pixel = sampler.pixels.getInt(i * 4)
-                    val red = pixel and 255
-                    val green = (pixel ushr 8) and 255
-                    val blue = (pixel ushr 16) and 255
-                    luminance[i] = ((77 * red + 150 * green + 29 * blue) shr 8).toByte()
-                }
-                correction = sampler.estimator.update(timeNanos)
+                correction = sampler.stabilizer.update(sampler.pixels, timeNanos)
             } finally {
                 current(idle)
             }
         }
 
         fun resetMotion() {
-            motion?.let { EGL14.eglDestroySurface(display, it.surface) }
+            motion?.let {
+                runCatching { it.stabilizer.close() }
+                EGL14.eglDestroySurface(display, it.surface)
+            }
             motion = null
             correction = null
             sampledAt = 0L
