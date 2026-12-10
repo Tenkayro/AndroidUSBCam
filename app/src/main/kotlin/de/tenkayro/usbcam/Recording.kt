@@ -14,24 +14,37 @@ import java.util.ArrayDeque
 import java.util.concurrent.ArrayBlockingQueue
 import kotlin.math.roundToInt
 
+internal interface AudioSink {
+    fun offer(pcm: ShortArray, length: Int, firstSampleNanos: Long)
+}
+
+internal interface VideoSurfaceSink {
+    val surface: Surface
+    val width: Int
+    val height: Int
+    val originNanos: Long
+    val acceptingFrames: Boolean
+    val targetFps: Int get() = 0
+}
+
 internal class Recording(
-    val width: Int,
-    val height: Int,
+    override val width: Int,
+    override val height: Int,
     fps: Double,
     bitrate: Int,
     val sampleRate: Int?,
     output: FileDescriptor,
     private val failed: (Throwable) -> Unit,
-) {
+) : VideoSurfaceSink, AudioSink {
     private val thread = HandlerThread("USBCam-Encoder")
     private val handler: Handler
     private val video: MediaCodec
     private var audio: MediaCodec? = null
     private val muxer: MediaMuxer
-    val surface: Surface
-    val originNanos = System.nanoTime()
+    override val surface: Surface
+    override val originNanos = System.nanoTime()
 
-    @Volatile var acceptingFrames = true
+    @Volatile override var acceptingFrames = true
         private set
     private val packets = ArrayBlockingQueue<Pcm>(24)
     private var lastPcmEnd = 0L
@@ -87,7 +100,7 @@ internal class Recording(
         val info = MediaCodec.BufferInfo()
     }
 
-    fun offer(pcm: ShortArray, length: Int, firstSampleNanos: Long) {
+    override fun offer(pcm: ShortArray, length: Int, firstSampleNanos: Long) {
         if (!acceptingFrames || sampleRate == null) return
         val skip = (((originNanos - firstSampleNanos).coerceAtLeast(0) * sampleRate) / 1_000_000_000)
             .coerceAtMost(length.toLong()).toInt()
@@ -222,7 +235,14 @@ internal class Recording(
     }
 
     companion object {
-        private fun prepareVideo(w: Int, h: Int, fps: Int, bitrate: Int): Pair<MediaCodec, Surface> {
+        internal fun prepareVideo(
+            w: Int,
+            h: Int,
+            fps: Int,
+            bitrate: Int,
+            iFrameInterval: Int = 1,
+            preferCbr: Boolean = false,
+        ): Pair<MediaCodec, Surface> {
             val mime = MediaFormat.MIMETYPE_VIDEO_AVC
             val encoders = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
                 .filter { it.isEncoder && it.supportedTypes.any { type -> type.equals(mime, true) } }
@@ -236,8 +256,12 @@ internal class Recording(
                     setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                     setInteger(MediaFormat.KEY_BIT_RATE, bitrate.coerceIn(limits.bitrateRange.lower, limits.bitrateRange.upper))
                     setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, iFrameInterval.coerceAtLeast(1))
                     setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                    if (preferCbr && caps.encoderCapabilities?.isBitrateModeSupported(
+                            MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR) == true) {
+                        setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+                    }
                 }
                 val codec = runCatching { MediaCodec.createByCodecName(info.name) }.getOrNull() ?: continue
                 var surface: Surface? = null

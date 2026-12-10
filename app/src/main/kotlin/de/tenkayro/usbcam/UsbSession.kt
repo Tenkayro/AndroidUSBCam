@@ -50,6 +50,11 @@ internal data class SessionState(
     val recordingSince: Long? = null,
     val recordingHasAudio: Boolean = false,
     val savingVideo: Boolean = false,
+    val streamConfig: StreamConfig = StreamConfig(),
+    val streamStatus: StreamStatus = StreamStatus.OFF,
+    val streamSince: Long? = null,
+    val streamBitrateBps: Long = 0L,
+    val streamHasAudio: Boolean = false,
     val takingPhoto: Boolean = false,
     val recent: Capture? = null,
     val message: String? = null,
@@ -61,10 +66,11 @@ internal class UsbSession(context: Context) {
     private val usb = app.getSystemService(UsbManager::class.java)
     private val audioManager = app.getSystemService(AudioManager::class.java)
     private val gallery = Gallery(app)
+    private val streamPrefs = app.getSharedPreferences("streaming", Context.MODE_PRIVATE)
     private val io = Executors.newSingleThreadExecutor()
     private val thread = HandlerThread("USBCam-USB").apply { start() }
     private val worker = Handler(thread.looper)
-    private val mutable = MutableStateFlow(SessionState())
+    private val mutable = MutableStateFlow(SessionState(streamConfig = StreamConfig.load(streamPrefs)))
     val state = mutable.asStateFlow()
     private val permissionAction = "${app.packageName}.USB_PERMISSION"
 
@@ -78,6 +84,7 @@ internal class UsbSession(context: Context) {
     private var inputAudio: AudioInput? = null
     private var inputAudioId: Int? = null
     private var video: Recording? = null
+    private var liveStream: LiveStream? = null
     private var videoDestination: Capture? = null
     private var expectAudioId: Int? = null
     private var pendingPermission: Int? = null
@@ -213,7 +220,7 @@ internal class UsbSession(context: Context) {
 
     fun select(id: Int) = worker.post {
         val next = usb.deviceList.values.find { it.isWebcam() && it.deviceId == id } ?: return@post
-        if (next.deviceId == selected?.deviceId || video != null || mutable.value.savingVideo) return@post
+        if (next.deviceId == selected?.deviceId || video != null || mutable.value.savingVideo || liveStream != null) return@post
         closeCamera()
         selected = next
         scan()
@@ -341,14 +348,14 @@ internal class UsbSession(context: Context) {
     }
 
     fun mode(mode: StreamMode) = worker.post {
-        if (video != null || mutable.value.savingVideo || mutable.value.connection != Connection.LIVE ||
+        if (video != null || mutable.value.savingVideo || liveStream != null || mutable.value.connection != Connection.LIVE ||
             mode !in choices || mode == lastKnownMode) return@post
         fallbacks = ArrayDeque(listOf(mode))
         startNextMode(lastKnownMode)
     }
 
     fun selectResolution(candidates: List<StreamMode>) = worker.post {
-        if (video != null || mutable.value.savingVideo || mutable.value.connection != Connection.LIVE) return@post
+        if (video != null || mutable.value.savingVideo || liveStream != null || mutable.value.connection != Connection.LIVE) return@post
         val valid = candidates.filter { it in choices }
         if (valid.isEmpty() || valid.first() == lastKnownMode) return@post
         fallbacks = ArrayDeque(valid)
@@ -386,7 +393,7 @@ internal class UsbSession(context: Context) {
         val prefs = preferences ?: return@post
         val current = mutable.value.options
         val next = update(current)
-        if ((video != null || mutable.value.savingVideo) &&
+        if ((video != null || mutable.value.savingVideo || liveStream != null) &&
             (next.transform != current.transform || next.audio != current.audio || next.muted != current.muted)) return@post
         next.save(prefs)
         mutable.update { it.copy(options = next) }
@@ -394,10 +401,17 @@ internal class UsbSession(context: Context) {
         refreshAudio()
     }
 
+    fun streamConfig(update: (StreamConfig) -> StreamConfig) = worker.post {
+        if (liveStream != null || mutable.value.streamStatus != StreamStatus.OFF) return@post
+        val next = update(mutable.value.streamConfig)
+        next.save(streamPrefs)
+        mutable.update { it.copy(streamConfig = next) }
+    }
+
     fun resetSettings() = worker.post {
         val prefs = preferences ?: return@post
         val camera = engine ?: return@post
-        if (video != null || mutable.value.savingVideo || mutable.value.connection != Connection.LIVE) return@post
+        if (video != null || mutable.value.savingVideo || liveStream != null || mutable.value.connection != Connection.LIVE) return@post
 
         prefs.edit { clear() }
         val defaultMode = preferredModes(choices, null).firstOrNull()
@@ -486,9 +500,10 @@ internal class UsbSession(context: Context) {
                 if (device.type == AudioDeviceInfo.TYPE_BUILTIN_MIC) strings.getString(R.string.phone_microphone) else device.productName.toString()
             },
         ) }
-        if (video != null && expectAudioId != null && chosen?.id != expectAudioId) {
+        if ((video != null || liveStream != null) && expectAudioId != null && chosen?.id != expectAudioId) {
             notify(strings.getString(R.string.microphone_disconnected))
             stopVideo()
+            stopStream()
         }
         val enabled = active && !config.muted && (config.monitor || expectAudioId != null)
         if (!enabled || chosen == null || chosen.id != inputAudioId) closeAudio()
@@ -514,7 +529,7 @@ internal class UsbSession(context: Context) {
             playbackFailed = { error -> worker.post {
                 if (inputAudio === created) {
                     disablingMonitor()
-                    if (video == null) closeAudio()
+                    if (video == null && liveStream == null) closeAudio()
                     notify(strings.errorText(error, R.string.playback_failed), error)
                 }
             } },
@@ -537,7 +552,10 @@ internal class UsbSession(context: Context) {
         closeAudio()
         disablingMonitor()
         notify(strings.errorText(error, R.string.microphone_failed), error)
-        if (expectAudioId != null) stopVideo()
+        if (expectAudioId != null) {
+            stopVideo()
+            stopStream()
+        }
     }
 
     private fun disablingMonitor() {
@@ -571,7 +589,7 @@ internal class UsbSession(context: Context) {
         if (video != null) { stopVideo(); return@post }
         val current = mutable.value
         val mode = current.mode ?: return@post
-        if (current.connection != Connection.LIVE || current.savingVideo) return@post
+        if (current.connection != Connection.LIVE || current.savingVideo || liveStream != null) return@post
         try {
             val config = current.options
             val device = if (config.muted) null else preferredAudio(audioDevices())
@@ -631,6 +649,105 @@ internal class UsbSession(context: Context) {
         }
     }
 
+    fun toggleStream() = worker.post {
+        if (liveStream != null) {
+            stopStream(notifyStopped = true)
+            return@post
+        }
+        val current = mutable.value
+        val mode = current.mode ?: return@post
+        if (current.connection != Connection.LIVE || video != null || current.savingVideo) return@post
+        val streamCfg = current.streamConfig
+        val url = buildStreamUrl(streamCfg.serverUrl, streamCfg.streamKey)
+        if (url == null) {
+            notify(strings.getString(R.string.stream_url_invalid))
+            return@post
+        }
+        try {
+            val camOpts = current.options
+            val wantsAudio = streamCfg.includeAudio && !camOpts.muted
+            val device = if (!wantsAudio) null else preferredAudio(audioDevices())
+            check(!wantsAudio || camOpts.audio == AUDIO_AUTO || device != null) {
+                throw UiFailure(R.string.microphone_unavailable)
+            }
+            val capture = device?.let(::audio)
+            val (w, h) = resolveStreamDimensions(streamCfg.resolution, mode.width, mode.height, camOpts.transform.sideways)
+            val fps = resolveStreamFps(streamCfg.fps, mode.fps)
+            lateinit var stream: LiveStream
+            stream = LiveStream(
+                width = w,
+                height = h,
+                fps = fps,
+                videoBitrateBps = streamCfg.videoBitrateKbps * 1000,
+                audioBitrateBps = streamCfg.audioBitrateKbps * 1000,
+                keyframeIntervalSec = streamCfg.keyframeIntervalSec,
+                sampleRate = capture?.sampleRate,
+                url = url,
+                onStatus = { status -> worker.post {
+                    if (liveStream !== stream) return@post
+                    mutable.update {
+                        val since = if (status == StreamStatus.LIVE) it.streamSince ?: android.os.SystemClock.elapsedRealtime() else it.streamSince
+                        it.copy(
+                            streamStatus = status,
+                            streamSince = since,
+                            message = if (status == StreamStatus.LIVE && it.streamSince == null) strings.getString(R.string.stream_started) else it.message,
+                        )
+                    }
+                } },
+                onBitrate = { bitrate -> worker.post {
+                    if (liveStream === stream) mutable.update { it.copy(streamBitrateBps = bitrate) }
+                } },
+                failed = { error -> worker.post {
+                    if (liveStream === stream) {
+                        notify(strings.errorText(error, R.string.stream_failed), error)
+                        stopStream()
+                    }
+                } },
+            )
+            liveStream = stream
+            expectAudioId = device?.id
+            capture?.sink = stream
+            mutable.update {
+                it.copy(
+                    streamStatus = StreamStatus.CONNECTING,
+                    streamSince = null,
+                    streamBitrateBps = 0L,
+                    streamHasAudio = capture != null,
+                    message = if (wantsAudio && device == null) strings.getString(R.string.streaming_without_audio) else null,
+                )
+            }
+            preview.record(stream) { result ->
+                result.exceptionOrNull()?.let { error -> worker.post {
+                    if (liveStream === stream) {
+                        notify(strings.errorText(error, R.string.stream_failed), error)
+                        stopStream()
+                    }
+                } }
+            }
+        } catch (error: Exception) {
+            notify(strings.errorText(error, R.string.stream_failed), error)
+            refreshAudio()
+        }
+    }
+
+    private fun stopStream(notifyStopped: Boolean = false) {
+        val stream = liveStream ?: return
+        liveStream = null
+        expectAudioId = null
+        inputAudio?.sink = null
+        if (!mutable.value.options.monitor) closeAudio()
+        mutable.update {
+            it.copy(
+                streamStatus = StreamStatus.OFF,
+                streamSince = null,
+                streamBitrateBps = 0L,
+                streamHasAudio = false,
+                message = if (notifyStopped) strings.getString(R.string.stream_stopped) else it.message,
+            )
+        }
+        preview.stopRecording { stream.finish() }
+    }
+
     private fun saved(result: Result<Capture>) {
         result.onSuccess { capture ->
             mutable.update { it.copy(recent = capture, message = if (capture.mime == "video/mp4") strings.getString(R.string.video_saved) else strings.getString(R.string.photo_saved)) }
@@ -648,6 +765,9 @@ internal class UsbSession(context: Context) {
         if (video != null) {
             notify(strings.errorText(error, R.string.recording_failed), error)
             stopVideo()
+        } else if (liveStream != null) {
+            notify(strings.errorText(error, R.string.stream_failed), error)
+            stopStream()
         } else if (active) {
             if (input == null) renderError = error
             connectionError(error, R.string.graphics_failed)
@@ -664,6 +784,7 @@ internal class UsbSession(context: Context) {
 
     private fun closeCamera() {
         stopVideo()
+        stopStream()
         closeAudio()
         ++token
         frameTimeout?.let(worker::removeCallbacks)

@@ -27,7 +27,7 @@ internal class AudioInput(
     private val capture = createRecord(context, device)
     val sampleRate = capture.sampleRate
 
-    @Volatile var sink: Recording? = null
+    @Volatile var sink: AudioSink? = null
     @Volatile var play = false
     @Volatile var volume = .5f
     @Volatile private var running = true

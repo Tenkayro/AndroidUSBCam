@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -30,6 +31,10 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import de.tenkayro.usbcam.uvc.Control
@@ -43,7 +48,7 @@ import kotlin.math.roundToInt
 internal fun CameraSheet(panel: Panel, state: SessionState, session: UsbSession,
     withMicrophone: (() -> Unit) -> Unit, close: () -> Unit) {
     val mode = state.mode ?: return
-    val canChange = state.recordingSince == null && !state.savingVideo
+    val canChange = state.recordingSince == null && !state.savingVideo && state.streamStatus == StreamStatus.OFF
     ModalBottomSheet(onDismissRequest = close) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding()
             .padding(start = 22.dp, end = 22.dp, bottom = 22.dp)) {
@@ -52,6 +57,7 @@ internal fun CameraSheet(panel: Panel, state: SessionState, session: UsbSession,
                 Panel.FPS -> stringResource(R.string.frame_rate)
                 Panel.AUDIO -> stringResource(R.string.microphone)
                 Panel.SETTINGS -> stringResource(R.string.camera_settings)
+                Panel.STREAM -> stringResource(R.string.stream_settings)
             }, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(bottom = 10.dp))
             when (panel) {
                 Panel.RESOLUTION -> {
@@ -81,6 +87,195 @@ internal fun CameraSheet(panel: Panel, state: SessionState, session: UsbSession,
                     }
                 Panel.AUDIO -> AudioSettings(state, session, canChange, withMicrophone)
                 Panel.SETTINGS -> ImageSettings(state, session, mode, canChange, close)
+                Panel.STREAM -> StreamSettings(state, session, canChange, withMicrophone)
+            }
+        }
+    }
+}
+
+@Composable
+private fun StreamSettings(
+    state: SessionState,
+    session: UsbSession,
+    canChange: Boolean,
+    withMicrophone: (() -> Unit) -> Unit,
+) {
+    val context = LocalContext.current
+    val config = state.streamConfig
+    val streaming = state.streamStatus != StreamStatus.OFF
+    val canToggleStream = state.recordingSince == null && !state.savingVideo
+    var showKey by remember { mutableStateOf(false) }
+
+    val startOrStop: () -> Unit = {
+        if (!streaming && config.includeAudio && !state.options.muted && state.audioSource != null) {
+            withMicrophone { session.toggleStream() }
+        } else {
+            session.toggleStream()
+        }
+    }
+
+    Button(
+        onClick = startOrStop,
+        enabled = canToggleStream,
+        colors = if (streaming) ButtonDefaults.buttonColors(
+            containerColor = Color(0xFFFF737C),
+            contentColor = Color(0xFF321014),
+        ) else ButtonDefaults.buttonColors(),
+        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+    ) {
+        Text(stringResource(if (streaming) R.string.stream_stop else R.string.stream_start))
+    }
+
+    if (streaming) {
+        val statusText = when (state.streamStatus) {
+            StreamStatus.CONNECTING -> stringResource(R.string.stream_connecting)
+            StreamStatus.RECONNECTING -> stringResource(R.string.stream_reconnecting)
+            StreamStatus.LIVE -> stringResource(R.string.stream_kbps_value, (state.streamBitrateBps / 1000L).toInt())
+            StreamStatus.OFF -> ""
+        }
+        Text(
+            statusText,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+    }
+
+    DropdownSetting(
+        label = stringResource(R.string.stream_platform),
+        currentLabel = stringResource(presetLabelRes(config.preset)),
+        enabled = canChange,
+        options = StreamPreset.entries.map { it to stringResource(presetLabelRes(it)) },
+    ) { preset ->
+        session.streamConfig { current ->
+            val nextUrl = when {
+                preset != StreamPreset.CUSTOM -> preset.defaultUrl
+                current.serverUrl == StreamPreset.TWITCH.defaultUrl ||
+                    current.serverUrl == StreamPreset.YOUTUBE.defaultUrl -> ""
+                else -> current.serverUrl
+            }
+            current.copy(preset = preset, serverUrl = nextUrl)
+        }
+    }
+
+    OutlinedTextField(
+        value = config.serverUrl,
+        onValueChange = { url -> session.streamConfig { it.copy(serverUrl = url) } },
+        label = { Text(stringResource(R.string.stream_server_url)) },
+        enabled = canChange,
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+    )
+
+    OutlinedTextField(
+        value = config.streamKey,
+        onValueChange = { key -> session.streamConfig { it.copy(streamKey = key) } },
+        label = { Text(stringResource(R.string.stream_key)) },
+        enabled = canChange,
+        singleLine = true,
+        visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+        trailingIcon = {
+            TextButton(onClick = { showKey = !showKey }) {
+                Text(stringResource(if (showKey) R.string.stream_key_hide else R.string.stream_key_show))
+            }
+        },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+    )
+
+    HorizontalDivider(Modifier.padding(vertical = 9.dp))
+
+    DropdownSetting(
+        label = stringResource(R.string.resolution),
+        currentLabel = streamResolutionLabel(config.resolution, context),
+        enabled = canChange,
+        options = StreamResolution.entries.map { it to streamResolutionLabel(it, context) },
+    ) { res ->
+        session.streamConfig { it.copy(resolution = res) }
+    }
+
+    DropdownSetting(
+        label = stringResource(R.string.frame_rate),
+        currentLabel = streamFpsLabel(config.fps, context),
+        enabled = canChange,
+        options = StreamConfig.fpsChoices.map { it to streamFpsLabel(it, context) },
+    ) { fps ->
+        session.streamConfig { it.copy(fps = fps) }
+    }
+
+    FloatSetting(
+        label = stringResource(R.string.stream_video_bitrate),
+        value = config.videoBitrateKbps.toFloat(),
+        range = 500f..12000f,
+        display = { current ->
+            val snapped = ((current / 250f).roundToInt() * 250).coerceIn(500, 12_000)
+            context.getString(R.string.stream_kbps_value, snapped)
+        },
+        enabled = canChange,
+    ) { value ->
+        val snapped = ((value / 250f).roundToInt() * 250).coerceIn(500, 12_000)
+        session.streamConfig { it.copy(videoBitrateKbps = snapped) }
+    }
+
+    DropdownSetting(
+        label = stringResource(R.string.stream_audio_bitrate),
+        currentLabel = stringResource(R.string.stream_kbps_value, config.audioBitrateKbps),
+        enabled = canChange,
+        options = StreamConfig.audioBitrateChoices.map { it to stringResource(R.string.stream_kbps_value, it) },
+    ) { kbps ->
+        session.streamConfig { it.copy(audioBitrateKbps = kbps) }
+    }
+
+    DropdownSetting(
+        label = stringResource(R.string.stream_keyframe_interval),
+        currentLabel = stringResource(R.string.stream_seconds_value, config.keyframeIntervalSec),
+        enabled = canChange,
+        options = StreamConfig.keyframeChoices.map { it to stringResource(R.string.stream_seconds_value, it) },
+    ) { sec ->
+        session.streamConfig { it.copy(keyframeIntervalSec = sec) }
+    }
+
+    SwitchRow(stringResource(R.string.stream_include_audio), config.includeAudio, canChange) { value ->
+        session.streamConfig { it.copy(includeAudio = value) }
+    }
+}
+
+private fun presetLabelRes(preset: StreamPreset): Int = when (preset) {
+    StreamPreset.TWITCH -> R.string.stream_preset_twitch
+    StreamPreset.YOUTUBE -> R.string.stream_preset_youtube
+    StreamPreset.CUSTOM -> R.string.stream_preset_custom
+}
+
+private fun streamResolutionLabel(resolution: StreamResolution, context: android.content.Context): String = when (resolution) {
+    StreamResolution.MATCH_CAMERA -> context.getString(R.string.stream_resolution_camera)
+    else -> context.getString(R.string.resolution_value, resolution.width, resolution.height)
+}
+
+private fun streamFpsLabel(fps: Int, context: android.content.Context): String =
+    if (fps <= 0) context.getString(R.string.stream_fps_camera)
+    else context.getString(R.string.fps_value, fps.toString())
+
+@Composable
+private fun <T> DropdownSetting(
+    label: String,
+    currentLabel: String,
+    enabled: Boolean,
+    options: List<Pair<T, String>>,
+    select: (T) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Box {
+            TextButton(onClick = { expanded = true }, enabled = enabled) { Text(currentLabel) }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                options.forEach { (value, text) ->
+                    DropdownMenuItem(text = { Text(text) }, onClick = {
+                        expanded = false
+                        select(value)
+                    })
+                }
             }
         }
     }

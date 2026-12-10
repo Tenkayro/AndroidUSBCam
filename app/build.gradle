@@ -95,6 +95,7 @@ androidComponents.onVariants(androidComponents.selector().all()) { variant ->
 
 dependencies {
     implementation project(':libuvc')
+    implementation 'com.github.pedroSG94.RootEncoder:rtmp:2.8.2'
     implementation 'androidx.activity:activity-compose:1.12.2'
     implementation 'androidx.appcompat:appcompat:1.7.0'
     implementation 'androidx.core:core-splashscreen:1.2.0'

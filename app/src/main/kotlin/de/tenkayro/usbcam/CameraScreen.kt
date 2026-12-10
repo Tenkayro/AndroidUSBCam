@@ -47,7 +47,8 @@ import kotlin.math.roundToInt
 
 private val LiveColor = Color(0xFF81E1CF)
 private val RecordColor = Color(0xFFFF737C)
-internal enum class Panel { RESOLUTION, FPS, AUDIO, SETTINGS }
+private val ConnectingColor = Color(0xFFFFCA62)
+internal enum class Panel { RESOLUTION, FPS, AUDIO, SETTINGS, STREAM }
 
 @Composable
 internal fun CameraScreen(state: SessionState, session: UsbSession, requestCamera: () -> Unit,
@@ -62,7 +63,7 @@ internal fun CameraScreen(state: SessionState, session: UsbSession, requestCamer
     val update by updates.state.collectAsState()
     val automatic by updates.automatic.collectAsState()
     val showUpdate = updateDialog && (update is UpdateState.Available || update is UpdateState.Downloading || update is UpdateState.Ready)
-    val idle = state.recordingSince == null && !state.savingVideo && !state.takingPhoto
+    val idle = state.recordingSince == null && !state.savingVideo && !state.takingPhoto && state.streamStatus == StreamStatus.OFF
     val updateAllowed = idle && state.connection in setOf(Connection.LIVE, Connection.WAITING, Connection.ERROR)
     val live = state.connection == Connection.LIVE
     LaunchedEffect(update, foreground, updateAllowed, fullscreen) {
@@ -237,11 +238,26 @@ private fun CameraPreview(modifier: Modifier, shape: RoundedCornerShape, state: 
             Surface(Modifier.align(Alignment.TopStart).padding(12.dp), color = Color(0xCA152024), shape = CircleShape) {
                 Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Box(Modifier.size(7.dp).clip(CircleShape).background(if (recording != null) RecordColor else LiveColor))
+                    val recording = state.recordingSince
+                    val streaming = state.streamStatus != StreamStatus.OFF
+                    val dotColor = when {
+                        recording != null || state.streamStatus == StreamStatus.LIVE -> RecordColor
+                        streaming -> ConnectingColor
+                        else -> LiveColor
+                    }
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(dotColor))
                     val label = when {
-                        recording == null -> stringResource(R.string.live)
-                        state.recordingHasAudio -> elapsed(recording)
-                        else -> stringResource(R.string.without_audio, elapsed(recording))
+                        recording != null -> if (state.recordingHasAudio) elapsed(recording)
+                            else stringResource(R.string.without_audio, elapsed(recording))
+                        state.streamStatus == StreamStatus.CONNECTING -> stringResource(R.string.stream_connecting)
+                        state.streamStatus == StreamStatus.RECONNECTING -> stringResource(R.string.stream_reconnecting)
+                        state.streamStatus == StreamStatus.LIVE -> {
+                            val duration = state.streamSince?.let { elapsed(it) } ?: stringResource(R.string.live)
+                            val base = if (state.streamHasAudio) duration else stringResource(R.string.without_audio, duration)
+                            val kbps = (state.streamBitrateBps / 1000L).toInt()
+                            if (kbps > 0) stringResource(R.string.stream_tile_summary, base, kbps) else base
+                        }
+                        else -> stringResource(R.string.live)
                     }
                     Text(label, color = Color.White,
                         style = MaterialTheme.typography.labelMedium)
@@ -305,7 +321,7 @@ private fun Waiting(state: SessionState, session: UsbSession, requestCamera: () 
 @Composable
 private fun QuickSettings(state: SessionState, open: (Panel) -> Unit) {
     if (state.connection != Connection.LIVE) return
-    val idle = state.recordingSince == null && !state.savingVideo
+    val idle = state.recordingSince == null && !state.savingVideo && state.streamStatus == StreamStatus.OFF
     val mode = state.mode ?: return
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
@@ -318,7 +334,26 @@ private fun QuickSettings(state: SessionState, open: (Panel) -> Unit) {
                 true, Modifier.weight(1f)) { open(Panel.AUDIO) }
             SettingTile(stringResource(R.string.camera), stringResource(R.string.settings), true, Modifier.weight(1f)) { open(Panel.SETTINGS) }
         }
-        if ((state.options.monitor || state.recordingSince != null) && state.audioSource != null && !state.options.muted) {
+        val streamSummary = when (state.streamStatus) {
+            StreamStatus.OFF -> {
+                val presetLabel = stringResource(when (state.streamConfig.preset) {
+                    StreamPreset.TWITCH -> R.string.stream_preset_twitch
+                    StreamPreset.YOUTUBE -> R.string.stream_preset_youtube
+                    StreamPreset.CUSTOM -> R.string.stream_preset_custom
+                })
+                stringResource(R.string.stream_tile_summary, presetLabel, state.streamConfig.videoBitrateKbps)
+            }
+            StreamStatus.CONNECTING -> stringResource(R.string.stream_connecting)
+            StreamStatus.RECONNECTING -> stringResource(R.string.stream_reconnecting)
+            StreamStatus.LIVE -> stringResource(
+                R.string.stream_tile_summary,
+                state.streamSince?.let { elapsed(it) } ?: stringResource(R.string.live),
+                (state.streamBitrateBps / 1000L).toInt(),
+            )
+        }
+        SettingTile(stringResource(R.string.stream), streamSummary, true, Modifier.fillMaxWidth()) { open(Panel.STREAM) }
+        if ((state.options.monitor || state.recordingSince != null || state.streamStatus != StreamStatus.OFF) &&
+            state.audioSource != null && !state.options.muted) {
             val microphoneLevel = stringResource(R.string.microphone_level)
             LinearProgressIndicator(progress = { state.audioLevel }, modifier = Modifier.fillMaxWidth().height(3.dp)
                 .semantics { contentDescription = microphoneLevel })
@@ -368,7 +403,7 @@ private fun Actions(state: SessionState, session: UsbSession, record: () -> Unit
             Spacer(Modifier.width(6.dp))
             Text(stringResource(R.string.photo))
         }
-        Button(onClick = record, enabled = (live && !state.savingVideo) || recording,
+        Button(onClick = record, enabled = (live && !state.savingVideo && state.streamStatus == StreamStatus.OFF) || recording,
             colors = if (recording) ButtonDefaults.buttonColors(containerColor = RecordColor, contentColor = Color(0xFF321014))
                 else ButtonDefaults.buttonColors(), modifier = Modifier.height(49.dp), contentPadding = PaddingValues(horizontal = 13.dp)) {
             Canvas(Modifier.size(12.dp)) {

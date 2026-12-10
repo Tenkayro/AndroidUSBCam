@@ -108,8 +108,8 @@ internal class Preview(
         done(runCatching { checkNotNull(gl).photo(transform) })
     }
 
-    fun record(recording: Recording, done: (Result<Unit>) -> Unit) = handler.post {
-        done(runCatching { checkNotNull(gl).startVideo(recording) })
+    fun record(sink: VideoSurfaceSink, done: (Result<Unit>) -> Unit) = handler.post {
+        done(runCatching { checkNotNull(gl).startVideo(sink) })
     }
 
     fun stopRecording(done: () -> Unit) = handler.post {
@@ -148,7 +148,8 @@ internal class Preview(
         private var outputTexture: SurfaceTexture? = null
         private var outputWindow: Surface? = null
         private var encoder: EGLSurface = EGL14.EGL_NO_SURFACE
-        private var recording: Recording? = null
+        private var videoSink: VideoSurfaceSink? = null
+        private var lastVideoFrameNanos = 0L
         private val dimension = IntArray(1)
 
         val source: SurfaceTexture
@@ -283,22 +284,28 @@ internal class Preview(
             }
         }
 
-        fun startVideo(value: Recording) {
-            check(recording == null)
+        fun startVideo(value: VideoSurfaceSink) {
+            check(videoSink == null)
             encoder = window(value.surface)
-            recording = value
+            videoSink = value
+            lastVideoFrameNanos = 0L
         }
 
         fun drawVideo(transform: ImageTransform) {
-            val video = recording ?: return
-            if (!hasFrame || !video.acceptingFrames) return
+            val sink = videoSink ?: return
+            if (!hasFrame || !sink.acceptingFrames) return
+            val now = System.nanoTime()
+            val timestamp = source.timestamp
+            val frameTime = if (timestamp in (now - 500_000_000L)..now) timestamp else now
+            if (sink.targetFps > 0 && lastVideoFrameNanos != 0L) {
+                val minInterval = (1_000_000_000L / sink.targetFps) * 85L / 100L
+                if (frameTime - lastVideoFrameNanos < minInterval) return
+            }
+            lastVideoFrameNanos = frameTime
             current(encoder)
             try {
-                draw(video.width, video.height, transform)
-                val now = System.nanoTime()
-                val timestamp = source.timestamp
-                val frameTime = if (timestamp in (now - 500_000_000L)..now) timestamp else now
-                EGLExt.eglPresentationTimeANDROID(display, encoder, (frameTime - video.originNanos).coerceAtLeast(0))
+                draw(sink.width, sink.height, transform)
+                EGLExt.eglPresentationTimeANDROID(display, encoder, (frameTime - sink.originNanos).coerceAtLeast(0))
                 check(EGL14.eglSwapBuffers(display, encoder)) { throw UiFailure(R.string.encoder_frames_failed) }
             } finally {
                 current(idle)
@@ -310,7 +317,8 @@ internal class Preview(
             current(idle)
             EGL14.eglDestroySurface(display, encoder)
             encoder = EGL14.EGL_NO_SURFACE
-            recording = null
+            videoSink = null
+            lastVideoFrameNanos = 0L
         }
 
         fun photo(transform: ImageTransform): Bitmap {
