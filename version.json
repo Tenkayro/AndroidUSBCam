@@ -1,6 +1,6 @@
 {
-  "versionName": "1.1.10",
-  "versionCode": 12,
+  "versionName": "1.1.11",
+  "versionCode": 13,
   "applicationId": "de.tenkayro.usbcam",
   "repository": "Tenkayro/AndroidUSBCam",
   "asset": "USBCam-release.apk"
