@@ -511,6 +511,15 @@ found:
 }
 
 
+/* USBCam: prepare baseline probe control on an already-claimed streaming interface. */
+uvc_error_t usbcam_prepare_probe(uvc_device_handle_t *devh, uint8_t interface_id, uvc_stream_ctrl_t *base) {
+    memset(base, 0, sizeof(*base));
+    base->bInterfaceNumber = interface_id;
+    uvc_error_t result = _prepare_stream_ctrl(devh, base);
+    if (result != UVC_SUCCESS) result = _prepare_stream_ctrl(devh, base);
+    return result;
+}
+
 /* USBCam: negotiate the exact descriptor interval rather than rounding it to FPS. */
 uvc_error_t usbcam_negotiate(uvc_device_handle_t *devh, uvc_stream_ctrl_t *ctrl) {
     const uint8_t interface_id = ctrl->bInterfaceNumber;

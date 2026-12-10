@@ -38,7 +38,8 @@
     <string name="stop">Stop</string>
     <string name="saving">Saving</string>
     <string name="resolution_value">%1$d × %2$d</string>
-    <string name="resolution_format">%1$d × %2$d · %3$s</string>
+    <string name="resolution_detail_single">%1$s · %2$s fps</string>
+    <string name="resolution_detail_range">%1$s · up to %2$s fps</string>
     <string name="fps_value">%1$s fps</string>
     <string name="duration">%1$02d:%2$02d</string>
     <string name="mute_microphone">Mute microphone</string>

@@ -87,6 +87,7 @@ internal class UsbSession(context: Context) {
     private var streamWatch: Runnable? = null
     private var choices: List<StreamMode> = emptyList()
     private var fallbacks: ArrayDeque<StreamMode> = ArrayDeque()
+    private val failedModes = mutableSetOf<String>()
     private var lastKnownMode: StreamMode? = null
     private val preview = Preview(
         ready = { surface -> worker.post { input = surface; scan() } },
@@ -235,7 +236,7 @@ internal class UsbSession(context: Context) {
             val connection = checkNotNull(usb.openDevice(device)) { throw UiFailure(R.string.usb_open_failed) }
             val camera = NativeCamera(device, connection)
             engine = camera
-            choices = camera.modes()
+            choices = usableModes(camera.modes())
             check(choices.isNotEmpty()) { throw UiFailure(R.string.no_supported_modes) }
             mutable.update { it.copy(options = config, modes = choices) }
             preview.transform(config.transform)
@@ -245,6 +246,15 @@ internal class UsbSession(context: Context) {
             connectionError(error)
         } catch (error: LinkageError) {
             connectionError(error)
+        }
+    }
+
+    private fun markModeFailed(mode: StreamMode) {
+        failedModes.add(mode.preferenceKey)
+        val remaining = choices.filterNot { it.preferenceKey in failedModes }
+        if (remaining.isNotEmpty() && remaining.size != choices.size) {
+            choices = remaining
+            mutable.update { it.copy(modes = choices) }
         }
     }
 
@@ -261,11 +271,13 @@ internal class UsbSession(context: Context) {
                 mutable.update { it.copy(connection = Connection.OPENING, mode = mode) }
                 frameTimeout = Runnable {
                     if (token != generation || engine !== camera) return@Runnable
+                    if (mode != restore) markModeFailed(mode)
                     startNextMode(restore)
                 }.also { worker.postDelayed(it, 3_000) }
                 return
             } catch (error: Exception) {
                 Log.w(TAG, "Webcam mode ${mode.preferenceKey}", error)
+                if (mode != restore) markModeFailed(mode)
             }
         }
         if (restore != null) {
@@ -320,6 +332,14 @@ internal class UsbSession(context: Context) {
         if (video != null || mutable.value.savingVideo || mutable.value.connection != Connection.LIVE ||
             mode !in choices || mode == lastKnownMode) return@post
         fallbacks = ArrayDeque(listOf(mode))
+        startNextMode(lastKnownMode)
+    }
+
+    fun selectResolution(candidates: List<StreamMode>) = worker.post {
+        if (video != null || mutable.value.savingVideo || mutable.value.connection != Connection.LIVE) return@post
+        val valid = candidates.filter { it in choices }
+        if (valid.isEmpty() || valid.first() == lastKnownMode) return@post
+        fallbacks = ArrayDeque(valid)
         startNextMode(lastKnownMode)
     }
 
@@ -593,6 +613,7 @@ internal class UsbSession(context: Context) {
         preferences = null
         choices = emptyList()
         fallbacks.clear()
+        failedModes.clear()
         lastKnownMode = null
         preview.stream(1, 1, 0)
         mutable.update { it.copy(connection = Connection.IDLE, modes = emptyList(), controls = emptyMap(),

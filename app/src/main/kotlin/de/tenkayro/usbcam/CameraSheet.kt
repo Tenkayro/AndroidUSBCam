@@ -40,14 +40,25 @@ internal fun CameraSheet(panel: Panel, state: SessionState, session: UsbSession,
                 Panel.SETTINGS -> stringResource(R.string.camera_settings)
             }, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(bottom = 10.dp))
             when (panel) {
-                Panel.RESOLUTION -> state.modes.groupBy { Triple(it.width, it.height, it.mjpeg) }.values
-                    .sortedWith(compareByDescending<List<StreamMode>> { it.first().width * it.first().height }
-                        .thenByDescending { it.first().mjpeg })
-                    .forEach { group ->
-                        val candidate = group.minBy { abs(it.fps - mode.fps) }
-                        Choice(stringResource(R.string.resolution_format, candidate.width, candidate.height, stringResource(if (candidate.mjpeg) R.string.format_mjpeg else R.string.format_yuy2)),
-                            mode in group, canChange) { session.mode(candidate); close() }
+                Panel.RESOLUTION -> {
+                    val locale = LocalConfiguration.current.locales[0]
+                    resolutionGroups(state.modes).forEach { group ->
+                        val first = group.first()
+                        val format = stringResource(if (first.mjpeg) R.string.format_mjpeg else R.string.format_yuy2)
+                        val maxFps = fpsLabel(first, locale)
+                        val detail = stringResource(
+                            if (group.size == 1) R.string.resolution_detail_single else R.string.resolution_detail_range,
+                            format,
+                            maxFps,
+                        )
+                        Choice(
+                            stringResource(R.string.resolution_value, first.width, first.height),
+                            mode in group,
+                            canChange,
+                            detail,
+                        ) { session.selectResolution(resolutionCandidates(group, mode.fps)); close() }
                     }
+                }
                 Panel.FPS -> state.modes.filter { it.width == mode.width && it.height == mode.height && it.mjpeg == mode.mjpeg }
                     .sortedByDescending { it.fps }.forEach { candidate ->
                         Choice(stringResource(R.string.fps_value, fpsLabel(candidate, LocalConfiguration.current.locales[0])), mode == candidate, canChange) {
@@ -168,12 +179,17 @@ private fun WebcamControl(control: Control, value: ControlValue, values: Map<Con
 }
 
 @Composable
-private fun Choice(label: String, selected: Boolean, enabled: Boolean, select: () -> Unit) {
+private fun Choice(label: String, selected: Boolean, enabled: Boolean, detail: String? = null, select: () -> Unit) {
     Surface(onClick = select, enabled = enabled, modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
         shape = RoundedCornerShape(12.dp),
         color = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            Column(Modifier.weight(1f)) {
+                Text(label, style = MaterialTheme.typography.bodyMedium)
+                if (detail != null) {
+                    Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
             if (selected) Box(Modifier.size(9.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
         }
     }

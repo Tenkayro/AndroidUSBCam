@@ -9,6 +9,7 @@
 #include "libuvc/libuvc.h"
 extern "C" {
 #include "libuvc/libuvc_internal.h"
+uvc_error_t usbcam_prepare_probe(uvc_device_handle_t*, uint8_t, uvc_stream_ctrl_t*);
 uvc_error_t usbcam_negotiate(uvc_device_handle_t*, uvc_stream_ctrl_t*);
 }
 
@@ -63,6 +64,11 @@ void frameReady(uvc_frame_t* frame, void* context) {
         }
     }
     ANativeWindow_unlockAndPost(cam.window);
+}
+
+bool intervalMatches(uint32_t actual, uint32_t requested) {
+    const uint32_t diff = actual > requested ? actual - requested : requested - actual;
+    return diff <= requested / 20u + 10u;
 }
 
 jintArray array(JNIEnv* env, const std::vector<jint>& values) {
@@ -129,8 +135,15 @@ extern "C" JNIEXPORT void JNICALL USBCAM_JNI(disconnect)(JNIEnv*, jobject, jlong
 }
 
 extern "C" JNIEXPORT jintArray JNICALL USBCAM_JNI(descriptors)(JNIEnv* env, jobject, jlong address) {
-    std::vector<jint> result;
-    for (auto* stream = camera(address)->handle->info->stream_ifs; stream; stream = stream->next) {
+    auto* handle = camera(address)->handle;
+    std::vector<jint> raw;
+    std::vector<jint> probed;
+    for (auto* stream = handle->info->stream_ifs; stream; stream = stream->next) {
+        const bool claimed = uvc_claim_if(handle, stream->bInterfaceNumber) == UVC_SUCCESS;
+        uvc_stream_ctrl_t base{};
+        const bool prepared = claimed &&
+            usbcam_prepare_probe(handle, stream->bInterfaceNumber, &base) == UVC_SUCCESS;
+
         for (auto* format = stream->format_descs; format; format = format->next) {
             const bool mjpeg = format->bDescriptorSubtype == UVC_VS_FORMAT_MJPEG;
             if (!mjpeg && (format->bDescriptorSubtype != UVC_VS_FORMAT_UNCOMPRESSED ||
@@ -138,15 +151,19 @@ extern "C" JNIEXPORT jintArray JNICALL USBCAM_JNI(descriptors)(JNIEnv* env, jobj
             for (auto* frame = format->frame_descs; frame; frame = frame->next) {
                 if (!frame->wWidth || !frame->wHeight || frame->wWidth > 4096 ||
                     frame->wHeight > 4096 || (!mjpeg && (frame->wWidth % 2))) continue;
-                auto append = [&](uint32_t interval) {
-                    if (interval >= 40000 && interval <= 10000000) {
-                        result.insert(result.end(), {stream->bInterfaceNumber, format->bFormatIndex,
-                            frame->bFrameIndex, mjpeg ? 1 : 0, frame->wWidth, frame->wHeight,
-                            static_cast<jint>(interval)});
+                if (!mjpeg && static_cast<size_t>(frame->wWidth) * frame->wHeight * 2u > LIBUVC_XFER_BUF_SIZE) {
+                    continue;
+                }
+
+                std::vector<uint32_t> frameIntervals;
+                auto addInterval = [&](uint32_t interval) {
+                    if (interval >= 40000 && interval <= 10000000 &&
+                        std::find(frameIntervals.begin(), frameIntervals.end(), interval) == frameIntervals.end()) {
+                        frameIntervals.push_back(interval);
                     }
                 };
                 if (frame->intervals) {
-                    for (auto* it = frame->intervals; *it; ++it) append(*it);
+                    for (auto* it = frame->intervals; *it; ++it) addInterval(*it);
                 } else {
                     const auto min = frame->dwMinFrameInterval;
                     const auto max = frame->dwMaxFrameInterval;
@@ -156,18 +173,72 @@ extern "C" JNIEXPORT jintArray JNICALL USBCAM_JNI(descriptors)(JNIEnv* env, jobj
                         const auto value = std::clamp(requested, min, max);
                         return step ? min + (value - min) / step * step : value;
                     };
-                    append(min);
-                    append(nearest(max));
-                    append(nearest(frame->dwDefaultFrameInterval));
+                    addInterval(min);
+                    addInterval(nearest(max));
+                    addInterval(nearest(frame->dwDefaultFrameInterval));
                     for (auto fps : {5u, 10u, 15u, 20u, 24u, 25u, 30u, 50u, 60u, 120u}) {
                         const auto interval = 10000000u / fps;
-                        if (interval >= min && interval <= max) append(nearest(interval));
+                        if (interval >= min && interval <= max) addInterval(nearest(interval));
                     }
+                }
+                if (frameIntervals.empty()) continue;
+
+                auto appendTo = [&](std::vector<jint>& dst, uint32_t interval) {
+                    dst.insert(dst.end(), {stream->bInterfaceNumber, format->bFormatIndex,
+                        frame->bFrameIndex, mjpeg ? 1 : 0, frame->wWidth, frame->wHeight,
+                        static_cast<jint>(interval)});
+                };
+                for (auto interval : frameIntervals) appendTo(raw, interval);
+
+                if (!prepared) continue;
+                auto probeFrame = [&](uint32_t requestedInterval, uvc_stream_ctrl_t& out) -> bool {
+                    out = base;
+                    out.bmHint = 1;
+                    out.bInterfaceNumber = stream->bInterfaceNumber;
+                    out.bFormatIndex = format->bFormatIndex;
+                    out.bFrameIndex = frame->bFrameIndex;
+                    out.dwFrameInterval = requestedInterval;
+                    if (uvc_probe_stream_ctrl(handle, &out) != UVC_SUCCESS) return false;
+                    return out.bInterfaceNumber == stream->bInterfaceNumber &&
+                        out.bFormatIndex == format->bFormatIndex &&
+                        out.bFrameIndex == frame->bFrameIndex &&
+                        out.dwMaxVideoFrameSize > 0 &&
+                        out.dwMaxVideoFrameSize <= LIBUVC_XFER_BUF_SIZE &&
+                        out.dwMaxPayloadTransferSize > 0;
+                };
+
+                const auto [minIt, maxIt] = std::minmax_element(frameIntervals.begin(), frameIntervals.end());
+                const uint32_t minInterval = *minIt;
+                const uint32_t maxInterval = *maxIt;
+                uvc_stream_ctrl_t ctrl{};
+                bool probedMin = true;
+                bool accepted = probeFrame(minInterval, ctrl);
+                if (!accepted && maxInterval != minInterval) {
+                    probedMin = false;
+                    accepted = probeFrame(maxInterval, ctrl);
+                }
+                if (!accepted) continue;
+
+                uint32_t minAcceptedInterval = minInterval;
+                if (probedMin && ctrl.dwFrameInterval > minInterval &&
+                    !intervalMatches(ctrl.dwFrameInterval, minInterval)) {
+                    minAcceptedInterval = ctrl.dwFrameInterval;
+                }
+                size_t added = 0;
+                for (auto interval : frameIntervals) {
+                    if (interval + interval / 20u + 10u >= minAcceptedInterval) {
+                        appendTo(probed, interval);
+                        ++added;
+                    }
+                }
+                if (added == 0 && ctrl.dwFrameInterval >= 40000 && ctrl.dwFrameInterval <= 10000000) {
+                    appendTo(probed, ctrl.dwFrameInterval);
                 }
             }
         }
+        if (claimed) uvc_release_if(handle, stream->bInterfaceNumber);
     }
-    return array(env, result);
+    return array(env, !probed.empty() ? probed : raw);
 }
 
 extern "C" JNIEXPORT jint JNICALL USBCAM_JNI(begin)(
@@ -183,7 +254,7 @@ extern "C" JNIEXPORT jint JNICALL USBCAM_JNI(begin)(
     auto result = usbcam_negotiate(cam.handle, &ctrl);
     if (result != UVC_SUCCESS) return result;
     if (ctrl.bInterfaceNumber != interfaceId || ctrl.bFormatIndex != format || ctrl.bFrameIndex != frame ||
-        ctrl.dwFrameInterval != static_cast<uint32_t>(interval)) {
+        !intervalMatches(ctrl.dwFrameInterval, static_cast<uint32_t>(interval))) {
         uvc_release_if(cam.handle, interfaceId);
         return UVC_ERROR_INVALID_MODE;
     }

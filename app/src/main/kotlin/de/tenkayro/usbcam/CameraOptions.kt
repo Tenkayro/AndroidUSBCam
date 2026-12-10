@@ -45,6 +45,31 @@ internal data class CameraOptions(
     }
 }
 
+internal fun usableModes(modes: List<StreamMode>): List<StreamMode> {
+    val filtered = modes.filter { mode ->
+        mode.fps >= 5.0 && (mode.mjpeg || mode.width.toLong() * mode.height.toLong() * 2L <= 16L * 1024L * 1024L)
+    }
+    return filtered.ifEmpty { modes }
+}
+
+internal fun resolutionGroups(modes: List<StreamMode>): List<List<StreamMode>> {
+    return modes.groupBy { Triple(it.width, it.height, it.mjpeg) }.values
+        .map { group -> group.sortedByDescending { it.fps } }
+        .sortedWith(
+            compareByDescending<List<StreamMode>> { it.first().width * it.first().height }
+                .thenByDescending { it.first().fps }
+                .thenByDescending { it.first().mjpeg }
+        )
+}
+
+internal fun resolutionCandidates(group: List<StreamMode>, currentFps: Double): List<StreamMode> {
+    return group.sortedWith(
+        compareBy<StreamMode> { (abs(it.fps - currentFps) * 20.0).roundToInt() }
+            .thenBy { it.fps < 15.0 }
+            .thenByDescending { it.fps }
+    )
+}
+
 internal fun preferredModes(modes: List<StreamMode>, saved: String?): List<StreamMode> {
     return modes.sortedWith(compareBy<StreamMode> { it.preferenceKey != saved }
         .thenBy { it.width > 1280 || it.height > 720 }
